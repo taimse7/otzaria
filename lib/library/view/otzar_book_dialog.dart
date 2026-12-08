@@ -13,10 +13,17 @@ import '../bloc/library_bloc.dart';
 import '../bloc/library_event.dart';
 
 import 'package:otzaria/core/error_log_file.dart';
+import 'package:otzaria/core/windowing/app_window_keys.dart';
 import 'package:otzaria/core/messages/library_messages.dart';
 import 'package:otzaria/core/messages/common_messages.dart';
 import 'package:otzaria/data/data_providers/external_catalog_mapper.dart';
 import 'package:otzaria/library/services/hebrew_books_download_service.dart';
+import 'package:otzaria/plugins/models/plugin_book_identity.dart';
+import 'package:otzaria/plugins/models/plugin_context_menu_item.dart';
+import 'package:otzaria/plugins/services/context_menu_registry.dart';
+import 'package:otzaria/plugins/services/plugin_runtime_dispatcher.dart';
+import 'package:otzaria/plugins/utils/plugin_context_menu_entries.dart';
+import 'package:otzaria/plugins/utils/plugin_icon_resolver.dart';
 import 'package:otzaria/settings/engine/settings_bloc.dart';
 import 'package:otzaria/settings/services/safer_mode_guard.dart';
 import 'package:otzaria/utils/file/save_file_with_extension.dart';
@@ -61,6 +68,13 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
     final isOfflineMode = context.select<SettingsBloc, bool>(
       (bloc) => bloc.state.isOfflineMode,
     );
+    return ListenableBuilder(
+      listenable: ContextMenuRegistry.instance,
+      builder: (context, _) => _buildDialog(context, isOfflineMode),
+    );
+  }
+
+  Widget _buildDialog(BuildContext context, bool isOfflineMode) {
     return FutureBuilder<(bool, bool)>(
       future: _localAvailability,
       builder: (context, snapshot) {
@@ -168,7 +182,45 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
     );
   }
 
-  /// הפעולות אחרי "סגור": הורדה, פתיחה באתר, ופתיחה מקומית (הראשית) בסוף.
+  List<Widget> _buildExternalPluginActions(BuildContext context) => [
+    for (final (pluginId, item) in
+        ContextMenuRegistry.instance.externalBookActions(book))
+      ActionButton.neutral(
+        key: ValueKey((pluginId, item.id)),
+        text: item.label,
+        icon: pluginIconFromName(item.icon),
+        onPressed: () => _openExternalPluginAction(context, pluginId, item),
+      ),
+  ];
+
+  Future<void> _openExternalPluginAction(
+    BuildContext context,
+    String pluginId,
+    PluginContextMenuItem item,
+  ) async {
+    // The plugin may have been removed or its registration updated while the
+    // dialog was open. Never dispatch an outdated or hidden action.
+    if (!ContextMenuRegistry.instance.externalBookActions(book).any(
+      (record) => record.$1 == pluginId && identical(record.$2, item),
+    )) {
+      return;
+    }
+    final selection = PluginBookIdentity.externalSelectionOf(book);
+    if (selection == null) return;
+    final viewId = View.of(context).viewId;
+    final windowKeys = AppWindowKeys.of(context);
+    Navigator.of(context).pop();
+    await dispatchPluginContextMenuItemClick(
+      dispatcher: PluginRuntimeDispatcher.instance,
+      viewId: viewId,
+      windowKeys: windowKeys,
+      pluginId: pluginId,
+      item: item,
+      selection: selection,
+    );
+  }
+
+  /// הפעולות אחרי "סגור": הורדה, פתיחה באתר, פעולות תוספים, ופתיחה מקומית.
   List<Widget> _buildActions(
     BuildContext context,
     bool canLaunchLocally,
@@ -195,6 +247,7 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
           }
         },
       ),
+      ..._buildExternalPluginActions(context),
       if (canLaunchLocally && bookExists)
         ActionButton.recommended(
           icon: FluentIcons.desktop_24_regular,

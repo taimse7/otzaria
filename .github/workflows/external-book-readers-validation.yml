@@ -1,0 +1,56 @@
+name: External Book Readers Validation
+on:
+  push:
+    branches: [feature/external-book-readers]
+    paths:
+      - 'lib/plugins/**'
+      - 'lib/library/view/otzar_book_dialog.dart'
+      - 'test/**'
+      - 'docs/plugin-sdk/**'
+      - '.github/workflows/external-book-readers-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: external-book-readers-validation
+  cancel-in-progress: true
+jobs:
+  validate:
+    if: github.repository == 'taimse7/otzaria'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup the repository-pinned Flutter SDK
+        uses: ./.github/actions/setup-flutter
+        with:
+          flutter-version: 3.50.1
+      - name: Resolve pinned dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Generate existing SDK prerequisites
+        run: |
+          dart run tool/generate_search_index.dart
+          dart run tool/generate_settings_l10n.dart
+          dart run tool/plugins/generate_plugin_spec.dart --check
+      - name: Analyze touched Dart files
+        run: >-
+          flutter analyze
+          lib/plugins/models/plugin_book_identity.dart
+          lib/plugins/models/plugin_context_menu_item.dart
+          lib/plugins/services/context_menu_registry.dart
+          lib/plugins/services/plugin_extended_validator.dart
+          lib/library/view/otzar_book_dialog.dart
+          test/plugins/services/external_book_actions_test.dart
+          test/library/view/external_book_plugin_dialog_test.dart
+          test/library/view/library_book_plugin_menu_test.dart
+      - name: Run focused SDK and regression tests
+        run: >-
+          flutter test --no-pub
+          test/plugins/services/external_book_actions_test.dart
+          test/plugins/services/context_menu_registry_test.dart
+          test/plugins/services/plugin_startup_contributions_service_test.dart
+          test/library/view/external_book_plugin_dialog_test.dart
+          test/library/view/library_book_plugin_menu_test.dart
+          test/plugins/plugin_spec_freshness_test.dart

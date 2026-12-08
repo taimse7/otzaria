@@ -1080,6 +1080,17 @@ class PluginExtendedValidator {
           errors,
         );
       }
+      if (startup.contextMenuItems.any(
+        (item) => item['contexts'] is List &&
+            (item['contexts'] as List).contains('external-book'),
+      )) {
+        _requireMinVersion(
+          manifest,
+          '0.9.99',
+          'contextMenuItems: external-book',
+          errors,
+        );
+      }
       final registry = ContextMenuRegistry.detached();
       for (final item in startup.contextMenuItems) {
         try {

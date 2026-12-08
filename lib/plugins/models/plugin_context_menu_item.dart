@@ -81,6 +81,9 @@ class PluginContextMenuItem implements PluginRegistryItem {
   /// `external`). ריק = כל מקור. מצטבר עם [bookTypes] (AND).
   final List<String> bookSources;
 
+  /// Built-in external catalog providers; empty means all supported providers.
+  final List<String> externalProviders;
+
   const PluginContextMenuItem({
     required this.id,
     this.type = 'item',
@@ -103,6 +106,7 @@ class PluginContextMenuItem implements PluginRegistryItem {
     bool? rawDivineNames,
     this.bookTypes = const [],
     this.bookSources = const [],
+    this.externalProviders = const [],
   }) : title = title ?? label,
        rawDivineNames = rawDivineNames ?? declaredRawDivineNames ?? false;
 
@@ -119,6 +123,9 @@ class PluginContextMenuItem implements PluginRegistryItem {
   bool showsForBook({String? bookType, String? bookSource}) =>
       bookFilterAllows(bookTypes, bookType) &&
       bookFilterAllows(bookSources, bookSource);
+
+  bool showsForExternalProvider(String provider) =>
+      externalProviders.isEmpty || externalProviders.contains(provider);
 
   @override
   Map<String, dynamic> toJson() => {
@@ -145,6 +152,7 @@ class PluginContextMenuItem implements PluginRegistryItem {
       'rawDivineNames': declaredRawDivineNames,
     if (bookTypes.isNotEmpty) 'bookTypes': bookTypes,
     if (bookSources.isNotEmpty) 'bookSources': bookSources,
+    if (externalProviders.isNotEmpty) 'externalProviders': externalProviders,
   };
 }
 

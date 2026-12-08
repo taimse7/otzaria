@@ -175,13 +175,22 @@ void main() {
     setUp(() {
       recorder = PluginMenuClickRecorder('test.plan')
         ..register('add-to-plan', 'הוסף לתוכנית', ['library-book']);
+      ContextMenuRegistry.instance.registerPayload('test.external', {
+        'id': 'external-only',
+        'title': 'פעולה לספר חיצוני',
+        'contexts': ['external-book'],
+        'openPlugin': true,
+      });
       ContextMenuRegistry.instance.registerPayload('test.reader', {
         'id': 'reader-only',
         'title': 'פעולה על סימון',
       });
     });
 
-    tearDown(() => ContextMenuRegistry.instance.removeAll('test.reader'));
+    tearDown(() {
+      ContextMenuRegistry.instance.removeAll('test.reader');
+      ContextMenuRegistry.instance.removeAll('test.external');
+    });
 
     testWidgets('פריט library-book מופיע בסוף התפריט, ופריט של הקורא לא', (
       tester,
@@ -191,6 +200,11 @@ void main() {
       expect(labels.first, 'הוסף לבחירה');
       expect(labels.sublist(labels.length - 2), ['---', 'הוסף לתוכנית']);
       expect(labels, isNot(contains('פעולה על סימון')));
+      expect(labels, isNot(contains('פעולה לספר חיצוני')));
+      expect(
+        describeContextMenu(_menuOf(tester, 'משנה ברורה')),
+        isNot(contains('פעולה לספר חיצוני')),
+      );
     });
 
     testWidgets('לחיצה מוסרת את זהות הספר ואת נתיב הקטגוריות', (tester) async {

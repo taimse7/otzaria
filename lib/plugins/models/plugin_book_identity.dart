@@ -111,6 +111,22 @@ class PluginBookIdentity {
     'bookUid': uidOf(book),
   };
 
+  /// Metadata only: no file paths, content, or access to the external reader.
+  /// The built-in external dialog has no selected text or reader position.
+  static Map<String, dynamic>? externalSelectionOf(Book book) {
+    if (book is! ExternalLibraryBook ||
+        book.link.isEmpty ||
+        externalOf(book) == null) {
+      return null;
+    }
+    return {
+      ...toJsonWithUid(book),
+      'bookTitle': book.title,
+      'categoryPath': null,
+      'text': '',
+    };
+  }
+
   static bool matches(
     Book book, {
     int? id,

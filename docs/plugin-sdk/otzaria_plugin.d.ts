@@ -1939,7 +1939,9 @@ export type ContextMenuContext =
    * result). Opt-in. The selection carries the book identity and
    * `categoryPath`, with no text or position. Not shown for external
    * provider books. From 0.9.99. */
-  | 'library-book';
+  | 'library-book'
+  /** Explicit action in the built-in external book dialog. Proposed for 0.9.99. */
+  | 'external-book';
 
 export interface ContextMenuColor {
   id: string;
@@ -2004,6 +2006,9 @@ export interface ContextMenuItem {
    * only when the clicked book's identity `source` is listed. Empty or
    * omitted = every source. Older hosts ignore it. Available from 0.9.99. */
   bookSources?: Array<'library' | 'user' | 'attached' | 'external'>;
+  /** Only for a standalone top-level external-book item with openPlugin: true.
+   * Omitted or empty = both supported catalog providers. */
+  externalProviders?: Array<'otzar' | 'hebrewbooks'>;
 }
 
 /**
@@ -2035,6 +2040,14 @@ export interface LibraryBookSelection {
   text: '';
 }
 
+/** Metadata of a built-in external catalog result, never an opened PDF or text. */
+export interface ExternalBookSelection extends Omit<LibraryBookSelection, 'type' | 'source' | 'external' | 'categoryPath'> {
+  type: 'external';
+  source: 'external';
+  external: NonNullable<BookMeta['external']>;
+  categoryPath: null;
+}
+
 interface ContextMenuItemClickedEventBase {
   itemId: string;
   currentBook: string;
@@ -2058,9 +2071,17 @@ export interface LibraryBookContextMenuItemClickedEvent extends ContextMenuItemC
   currentIndex: null;
 }
 
+export interface ExternalBookContextMenuItemClickedEvent extends ContextMenuItemClickedEventBase {
+  selection: ExternalBookSelection;
+  selectedText: '';
+  currentRef: null;
+  currentIndex: null;
+}
+
 export type ContextMenuItemClickedEvent =
   | ReaderContextMenuItemClickedEvent
-  | LibraryBookContextMenuItemClickedEvent;
+  | LibraryBookContextMenuItemClickedEvent
+  | ExternalBookContextMenuItemClickedEvent;
 
 export interface ContextMenuColorClickedEvent {
   itemId: string;

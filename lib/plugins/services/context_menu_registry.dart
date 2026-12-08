@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
+import 'package:otzaria/models/books.dart';
 import 'package:otzaria/plugins/declarative/compiler/declarative_selection_action.dart';
 import 'package:otzaria/plugins/declarative/models/declarative_program.dart';
+import 'package:otzaria/plugins/models/plugin_book_identity.dart';
 import 'package:otzaria/plugins/models/plugin_context_menu_item.dart';
 import 'package:otzaria/plugins/services/plugin_condition_evaluator.dart';
 import 'package:otzaria/plugins/services/plugin_item_registry.dart';
@@ -39,6 +41,24 @@ class ContextMenuRegistry extends PluginItemRegistry<PluginContextMenuItem> {
     if (patch.containsKey('label') && !patch.containsKey('title'))
       'title': patch['label'],
   };
+
+  /// Actions explicitly registered for the built-in external-book dialog.
+  /// A downloaded PDF with an external identity is still an ordinary PDF.
+  List<(String, PluginContextMenuItem)> externalBookActions(Book book) {
+    if (book is! ExternalLibraryBook || book.link.isEmpty) return const [];
+    final external = PluginBookIdentity.externalOf(book);
+    if (external == null) return const [];
+    return List.unmodifiable([
+      for (final (pluginId, item) in getAll())
+        if (item.contexts.contains('external-book') &&
+            item.type == 'item' &&
+            item.openPlugin &&
+            item.isVisibleForSelection('') &&
+            item.showsForBook(bookType: 'external', bookSource: 'external') &&
+            item.showsForExternalProvider(external.provider))
+          (pluginId, item),
+    ]);
+  }
 
   /// מחזיר פריט לפי [itemId], כולל פריטי משנה בתוך תת-תפריט.
   PluginContextMenuItem? findItem(String pluginId, String itemId) {
@@ -141,7 +161,28 @@ class ContextMenuRegistry extends PluginItemRegistry<PluginContextMenuItem> {
         'reader-pdf',
         'reader-pdf-selection',
         'library-book',
+        'external-book',
       },
+    );
+
+    final isExternalBook = contexts.contains('external-book');
+    if (isExternalBook &&
+        (depth != 0 ||
+            contexts.length != 1 ||
+            type != 'item' ||
+            json['openPlugin'] != true ||
+            json['children'] != null ||
+            json['colors'] != null ||
+            json['onColorClickEvent'] != null ||
+            json['action'] != null)) {
+      throw const PluginContextMenuException(
+        'error.invalid_params',
+        'external-book requires a standalone top-level item with openPlugin: true',
+      );
+    }
+    final externalProviders = _parseExternalProviders(
+      json['externalProviders'],
+      isExternalBook: isExternalBook,
     );
 
     final declaredRawDivineNames = json['rawDivineNames'];
@@ -275,7 +316,26 @@ class ContextMenuRegistry extends PluginItemRegistry<PluginContextMenuItem> {
       rawDivineNames: rawDivineNames,
       bookTypes: bookFilters.types,
       bookSources: bookFilters.sources,
+      externalProviders: externalProviders,
     );
+  }
+
+  List<String> _parseExternalProviders(
+    Object? value, {
+    required bool isExternalBook,
+  }) {
+    if (value == null) return const [];
+    const providers = {'otzar', 'hebrewbooks'};
+    if (!isExternalBook ||
+        value is! List ||
+        value.any((provider) => !providers.contains(provider)) ||
+        value.toSet().length != value.length) {
+      throw const PluginContextMenuException(
+        'error.invalid_params',
+        'externalProviders requires external-book and unique known providers',
+      );
+    }
+    return List<String>.unmodifiable(value.cast<String>());
   }
 
   /// `separatorBefore: false` — ביטול הקו החוצץ האוטומטי שלפני קבוצת הפריטים

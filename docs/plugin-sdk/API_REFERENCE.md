@@ -7857,6 +7857,45 @@ try {
 }
 ```
 
+**ספר מקטלוג חיצוני — `external-book` (הרחבה מוצעת ל־`0.9.99`):**
+
+פריט כזה מוסיף כפתור בחלונית הפתיחה של ספר חיצוני מוכר מאוצר החכמה
+או מהיברובוקס. הוא אינו מופיע על ספרי טקסט, PDF (גם אם הורד מקטלוג חיצוני),
+מסמכים מקומיים או ספרים של ספקי תוספים שכבר מטופלים במסלול פתיחה אחר.
+פעולות הפתיחה וההורדה המקוריות נשארות זמינות; אין שינוי בברירת המחדל.
+נדרשת הרשאת `reader.context_menu`, והפריט חייב להיות עליון מסוג `item`,
+עם ההקשר הזה בלבד ועם `openPlugin: true`. ניתן להוסיף
+`externalProviders: ["otzar"]` או `["hebrewbooks"]` כדי להגביל לספק מסוים;
+רשימה חסרה או ריקה מציגה את הפריט לשני הספקים. `newTab: true` דורש
+`contributes.toolTab.allowMultipleInstances`, כבשאר ההקשרים.
+
+האירוע `contextMenu.itemClicked` נמסר רק לתוסף שבבעלותו הפריט, ובו
+`selection.type` ו־`selection.source` הם `external`,
+`selection.external` מכיל `provider` ו־`id` של הקטלוג, וכן
+`id`, `bookUid`, `bookId` ו־`bookTitle`. הטקסט ריק,
+`categoryPath`, `currentRef` ו־`currentIndex` הם `null`.
+לא נמסרים נתיב קובץ, תוכן ספר או הרשאת גישה נוספת.
+רישום בזמן האתחול דורש גם `app.startup_contributions` וגרסת מינימום
+`0.9.99` (מיועד למהדורה שתכלול את ההרחבה; טרם שוחרר בגרסה רשמית).
+
+```javascript
+Otzaria.on('contextMenu.itemClicked', (event) => {
+  if (event.itemId !== 'external-book-open') return;
+  const book = event.selection;
+  if (book.type !== 'external' || book.external.provider !== 'otzar') return;
+  // Use the catalog identity with an authorized reader; no file is opened by the host.
+  console.log(book.external.id, book.bookTitle);
+});
+
+await Otzaria.call('reader.addContextMenuItem', {
+  id: 'external-book-open',
+  title: 'פתח בתוסף',
+  contexts: ['external-book'],
+  externalProviders: ['otzar'],
+  openPlugin: true
+});
+```
+
 **בחירה חוצת־פסקאות — `selection.sections` (מ-`0.9.97`):**
 כשהבחירה משתרעת על כמה פסקאות, ה־`selection` שנמסר לאירועי הלחיצה של
 פריטי התפריט כולל מערך `sections` — איבר לכל פסקה, עם `sectionIndex`,
