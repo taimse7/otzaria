@@ -1,0 +1,33 @@
+name: Import Otzaria Build 815
+on:
+  push:
+    branches: ['setup/import-build-815']
+    paths: ['.github/workflows/import-build-815.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: b3c21f7438216bd49e95ba3e7d1bb960dea70820
+      TARGET_BRANCH: feature/external-book-readers
+    steps:
+      - name: Import exact upstream commit into a new branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git init import
+          cd import
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git remote add upstream https://github.com/Otzaria/otzaria.git
+          if [ -n "$(git ls-remote --heads origin "refs/heads/$TARGET_BRANCH")" ]; then
+            echo "Target branch already exists; refusing to change it."
+            exit 1
+          fi
+          git fetch --no-tags --no-recurse-submodules upstream "$SOURCE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          git push origin "$SOURCE_SHA:refs/heads/$TARGET_BRANCH"
+          test "$(git ls-remote --heads origin "refs/heads/$TARGET_BRANCH" | cut -f1)" = "$SOURCE_SHA"
