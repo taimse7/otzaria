@@ -5,6 +5,9 @@ on:
     paths: ['.github/workflows/import-build-815.yml']
 permissions:
   contents: read
+concurrency:
+  group: import-build-815
+  cancel-in-progress: false
 jobs:
   import:
     runs-on: ubuntu-latest
@@ -21,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            echo 'Required environment secret UPSTREAM_IMPORT_TOKEN is missing.' >&2
+            echo 'Required secret UPSTREAM_IMPORT_TOKEN is unavailable in upstream-import. Check the environment secret name and repository.' >&2
             exit 1
           fi
           git init import
@@ -31,8 +34,13 @@ jobs:
           git fetch --no-tags --no-recurse-submodules upstream "$SOURCE_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
           gh auth setup-git
-          if [ -n "$(git ls-remote --heads origin "refs/heads/$TARGET_BRANCH")" ]; then
-            echo "Target branch already exists; refusing to change it."
+          existing="$(git ls-remote --heads origin "refs/heads/$TARGET_BRANCH" | cut -f1)"
+          if [ "$existing" = "$SOURCE_SHA" ]; then
+            echo "Target branch already points to the exact source commit."
+            exit 0
+          fi
+          if [ -n "$existing" ]; then
+            echo "Target branch already exists at a different commit; refusing to change it."
             exit 1
           fi
           git push origin "$SOURCE_SHA:refs/heads/$TARGET_BRANCH"
