@@ -4,30 +4,36 @@ on:
     branches: ['setup/import-build-815']
     paths: ['.github/workflows/import-build-815.yml']
 permissions:
-  contents: write
+  contents: read
 jobs:
   import:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment: upstream-import
     env:
-      GH_TOKEN: ${{ github.token }}
       SOURCE_SHA: b3c21f7438216bd49e95ba3e7d1bb960dea70820
       TARGET_BRANCH: feature/external-book-readers
     steps:
       - name: Import exact upstream commit into a new branch
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_IMPORT_TOKEN }}
         run: |
           set -euo pipefail
-          gh auth setup-git
+          if [ -z "$GH_TOKEN" ]; then
+            echo 'Required environment secret UPSTREAM_IMPORT_TOKEN is missing.' >&2
+            exit 1
+          fi
           git init import
           cd import
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git remote add upstream https://github.com/Otzaria/otzaria.git
+          git fetch --no-tags --no-recurse-submodules upstream "$SOURCE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
+          gh auth setup-git
           if [ -n "$(git ls-remote --heads origin "refs/heads/$TARGET_BRANCH")" ]; then
             echo "Target branch already exists; refusing to change it."
             exit 1
           fi
-          git fetch --no-tags --no-recurse-submodules upstream "$SOURCE_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA"
           git push origin "$SOURCE_SHA:refs/heads/$TARGET_BRANCH"
           test "$(git ls-remote --heads origin "refs/heads/$TARGET_BRANCH" | cut -f1)" = "$SOURCE_SHA"
