@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "test.external.reader.demo",
-  "name": "הדגמת ספר חיצוני",
+  "name": "ספר חיצוני",
   "version": "1.0.0",
   "description": "בדיקת מסירת זהות ספר לתוסף, ללא גישה לקובץ או לספק חיצוני.",
   "entrypoint": "index.html",
@@ -13,7 +13,7 @@
   ],
   "contributes": {
     "toolTab": {
-      "title": "הדגמת ספר חיצוני",
+      "title": "ספר חיצוני",
       "order": 900,
       "defaultPinned": false,
       "allowMultipleInstances": true

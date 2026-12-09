@@ -45,6 +45,21 @@ function event(id, changes = {}) {
   };
 }
 
+// Fast fixture checks mirror the host's basic manifest rules. The Dart
+// packager/installer tests remain the authoritative validation.
+test('demo manifest satisfies host naming and packaging constraints', () => {
+  assert.equal(manifest.schemaVersion, 1);
+  assert.match(manifest.id, /^[a-z0-9_.-]+$/);
+  assert.doesNotMatch(manifest.id, /^\.+$/);
+  assert.ok(manifest.name.trim().length > 0 && manifest.name.trim().length <= 14);
+  assert.equal(manifest.contributes.toolTab.title.trim(), manifest.name.trim());
+  assert.ok(manifest.description.trim().length <= 150);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+(?:\+.*)?$/);
+  assert.ok(['stable', 'beta', 'experimental'].includes(manifest.stability ?? 'stable'));
+  assert.equal(manifest.entrypoint, 'index.html');
+  assert.deepEqual(manifest.permissions, ['app.startup_contributions', 'reader.context_menu']);
+});
+
 test('demo manifest and entrypoint use the same external action contract', () => {
   assert.equal(manifest.minAppVersion, '0.9.99');
   assert.deepEqual(item.contexts, ['external-book']);
