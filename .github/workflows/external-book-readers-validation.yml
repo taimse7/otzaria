@@ -54,6 +54,8 @@ jobs:
           test/plugins/services/plugin_installer_service_test.dart
           test/plugins/services/plugin_startup_contributions_service_test.dart
           test/plugins/services/plugin_page_launcher_new_instance_test.dart
+      - name: Verify actual demo JavaScript with isolated page contexts
+        run: node --test test/fixtures/external_book_demo_test.cjs
       - name: Run focused SDK, installation, event routing and visual tests
         env:
           OTZARIA_EXTERNAL_PREVIEW_DIR: build/external-book-evidence
@@ -67,6 +69,13 @@ jobs:
           test/plugins/plugin_spec_freshness_test.dart
           test/plugins/services/plugin_installer_service_test.dart
           test/plugins/services/plugin_page_launcher_new_instance_test.dart
+      - name: Require all visual and package evidence
+        shell: bash
+        run: |
+          set -e
+          for file in external-book-dialog.png external-book-dialog.html external-book-demo.otzplugin; do
+            test -s "build/external-book-evidence/$file"
+          done
       - name: Upload actual Flutter render and validated demo package
         uses: actions/upload-artifact@v7.0.2
         with:

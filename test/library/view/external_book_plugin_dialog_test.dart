@@ -75,15 +75,17 @@ void main() {
       externalLibraryId: 'oh:123',
       topics: 'ספר לדוגמה',
     );
-    registry.registerPayload(pluginId, {
-      'id': 'open-external-demo',
-      'title': 'פתח באוצריא',
-      'icon': 'book_24_regular',
-      'contexts': ['external-book'],
-      'externalProviders': ['otzar'],
-      'openPlugin': true,
-      'newTab': true,
-    });
+    // Capture the actual demo declaration instead of a duplicate button spec.
+    final manifest = jsonDecode(
+      File('test/fixtures/external_book_demo/manifest.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final contributes = manifest['contributes'] as Map<String, dynamic>;
+    final startup = contributes['startup'] as Map<String, dynamic>;
+    final items = startup['contextMenuItems'] as List<dynamic>;
+    registry.registerPayload(
+      pluginId,
+      Map<String, dynamic>.from(items.single as Map),
+    );
     await tester.pumpWidget(
       RepaintBoundary(
         key: captureKey,
