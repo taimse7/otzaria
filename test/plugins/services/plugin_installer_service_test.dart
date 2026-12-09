@@ -11,6 +11,7 @@ import 'package:otzaria/plugins/models/plugin_manifest.dart';
 import 'package:otzaria/plugins/models/plugin_permission_grant.dart';
 import 'package:otzaria/plugins/repository/plugin_registry_repository.dart';
 import 'package:otzaria/plugins/services/plugin_installer_service.dart';
+import 'package:otzaria/plugins/services/plugin_packager.dart';
 import 'package:otzaria/plugins/storage/plugin_system_database.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
@@ -166,6 +167,62 @@ void main() {
         }
       },
     );
+
+    test('packs and installs the external book demo on a compatible host', () async {
+      final result = await PluginPackager.packDirectory(
+        directoryPath: 'test/fixtures/external_book_demo',
+        outputPath: p.join(tempDir.path, 'external-book-demo.otzplugin'),
+      );
+      addTearDown(() {
+        PackageInfo.setMockInitialValues(
+          appName: 'Otzaria',
+          packageName: 'com.otzaria.app',
+          version: '1.0.0',
+          buildNumber: '1',
+          buildSignature: '',
+        );
+      });
+      PackageInfo.setMockInitialValues(
+        appName: 'Otzaria',
+        packageName: 'com.otzaria.app',
+        version: '0.9.98',
+        buildNumber: '99803',
+        buildSignature: '',
+      );
+      await expectLater(
+        installer.prepareInstall(result.outputPath),
+        throwsA(isA<PluginIncompatibleAppVersionException>()),
+      );
+      PackageInfo.setMockInitialValues(
+        appName: 'Otzaria',
+        packageName: 'com.otzaria.app',
+        version: '0.9.99',
+        buildNumber: '99900',
+        buildSignature: '',
+      );
+      final prepared = await installer.prepareInstall(result.outputPath);
+      expect(prepared.manifest.allowMultipleInstances, isTrue);
+      expect(prepared.manifest.minAppVersion, '0.9.99');
+      await installer.finalizeInstall(
+        prepared.tempDirPath,
+        prepared.manifest,
+        grantedPermissions: const {
+          'app.startup_contributions': true,
+          'reader.context_menu': true,
+        },
+      );
+      final plugin = repository.savedPlugins.single;
+      expect(plugin.pluginId, 'test.external.reader.demo');
+      expect(File(p.join(plugin.installPath, 'index.js')).existsSync(), isTrue);
+      expect(repository.permissions['${plugin.pluginId}|reader.context_menu'], isTrue);
+      final output = Platform.environment['OTZARIA_EXTERNAL_PREVIEW_DIR'];
+      if (output != null) {
+        await Directory(output).create(recursive: true);
+        await File(result.outputPath).copy(
+          p.join(output, 'external-book-demo.otzplugin'),
+        );
+      }
+    });
 
     test('prepareInstall accepts app.user_email.read permission', () async {
       final archivePath = p.join(tempDir.path, 'plugin.zip');

@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "test.external.reader.demo",
+  "name": "הדגמת ספר חיצוני",
+  "version": "1.0.0",
+  "description": "בדיקת מסירת זהות ספר לתוסף, ללא גישה לקובץ או לספק חיצוני.",
+  "entrypoint": "index.html",
+  "minAppVersion": "0.9.99",
+  "sdkVersion": "1.x",
+  "permissions": [
+    "app.startup_contributions",
+    "reader.context_menu"
+  ],
+  "contributes": {
+    "toolTab": {
+      "title": "הדגמת ספר חיצוני",
+      "order": 900,
+      "defaultPinned": false,
+      "allowMultipleInstances": true
+    },
+    "startup": {
+      "contextMenuItems": [
+        {
+          "id": "open-external-demo",
+          "title": "פתח באוצריא",
+          "icon": "book_24_regular",
+          "contexts": [
+            "external-book"
+          ],
+          "externalProviders": [
+            "otzar"
+          ],
+          "openPlugin": true,
+          "newTab": true
+        }
+      ]
+    }
+  }
+}

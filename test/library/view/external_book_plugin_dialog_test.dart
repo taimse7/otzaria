@@ -1,4 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +17,11 @@ import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:otzaria/settings/engine/settings_bloc.dart';
 import 'package:otzaria/settings/engine/settings_event.dart';
 import 'package:otzaria/settings/engine/settings_state.dart';
+import 'package:otzaria/theme/app_seed_colors.dart';
+import 'package:otzaria/theme/app_theme_data.dart';
+import 'package:path/path.dart' as p;
+
+import '../../support/golden_fonts.dart';
 
 import '../../test_helpers/memory_cache_provider.dart';
 
@@ -23,9 +34,130 @@ void main() {
 
   setUpAll(() async {
     await Settings.init(cacheProvider: MemoryCacheProvider());
+    await loadGoldenFonts();
   });
 
   tearDown(() => registry.removeAll(pluginId));
+
+  testWidgets('Otzar dialog retains original actions and captures the actual button', (
+    tester,
+  ) async {
+    final output = Platform.environment['OTZARIA_EXTERNAL_PREVIEW_DIR'];
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = goldenPlatform;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+      tester.view.reset();
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 760);
+    final settings = _MockSettingsBloc();
+    whenListen(
+      settings,
+      const Stream<SettingsState>.empty(),
+      initialState: SettingsState.initial(),
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settings.close();
+    });
+    final captureKey = GlobalKey();
+    final seed = AppSeedColors.defaultLight;
+    final theme = AppThemeData.light(
+      AppThemeData.createColorScheme(seed, Brightness.light),
+      compactMenuMode: false,
+      variant: AppThemeVariant.ofSeed(seed),
+    );
+    final book = ExternalLibraryBook(
+      id: 123,
+      title: 'ספר לדוגמה – חלק א',
+      link: 'https://tablet.otzar.org/book/book.php?book=123',
+      externalLibraryId: 'oh:123',
+      topics: 'ספר לדוגמה',
+    );
+    registry.registerPayload(pluginId, {
+      'id': 'open-external-demo',
+      'title': 'פתח באוצריא',
+      'icon': 'book_24_regular',
+      'contexts': ['external-book'],
+      'externalProviders': ['otzar'],
+      'openPlugin': true,
+      'newTab': true,
+    });
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: captureKey,
+        child: BlocProvider<SettingsBloc>.value(
+          value: settings,
+          child: MaterialApp(
+            theme: theme.copyWith(
+              platform: goldenPlatform,
+              textTheme: theme.textTheme.apply(fontFamily: goldenUiFontFamily),
+            ),
+            builder: (context, child) =>
+                Directionality(textDirection: TextDirection.rtl, child: child!),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: TextButton(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => OtzarBookDialog(
+                        book: book,
+                        localAvailabilityForTesting: Future.value((true, true)),
+                      ),
+                    ),
+                    child: const Text('Open dialog'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open dialog'));
+    await tester.pumpAndSettle();
+    expect(find.text('פתח באתר'), findsOneWidget);
+    expect(find.text('פתח מקומית'), findsOneWidget);
+    expect(find.text('פתח באוצריא'), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('פתח באתר')).dx,
+      greaterThan(tester.getCenter(find.text('פתח באוצריא')).dx),
+    );
+    expect(
+      tester.getCenter(find.text('פתח באוצריא')).dx,
+      greaterThan(tester.getCenter(find.text('פתח מקומית')).dx),
+    );
+    expect(tester.takeException(), isNull);
+
+    if (output != null) {
+      final boundary =
+          captureKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+          final bytes = data.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          );
+          await Directory(output).create(recursive: true);
+          await File(p.join(output, 'external-book-dialog.png')).writeAsBytes(bytes);
+          await File(p.join(output, 'external-book-dialog.html')).writeAsString(
+            '<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">'
+            '<title>Otzaria Flutter render</title><body style="margin:0">'
+            '<img alt="Actual Flutter dialog render, golden test font" '
+            'width="1100" height="760" style="max-width:100%;height:auto" '
+            'src="data:image/png;base64,${base64Encode(bytes)}">'
+            '</body></html>',
+          );
+        } finally {
+          image.dispose();
+        }
+      });
+    }
+  });
 
   testWidgets('external action is opt-in and opens the owning plugin', (
     tester,

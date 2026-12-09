@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otzaria/models/books.dart';
 import 'package:otzaria/plugins/models/installed_plugin.dart';
 import 'package:otzaria/plugins/utils/plugin_toolbar_actions.dart';
 import 'package:otzaria/plugins/models/plugin_manifest.dart';
@@ -294,6 +295,42 @@ void main() {
       }
     },
   );
+
+  test('external-book startup item requires permission and is removed on revocation', () async {
+    final plugin = _plugin(
+      startup: {
+        'contextMenuItems': [
+          {
+            'id': 'external',
+            'title': 'Open with plugin',
+            'contexts': ['external-book'],
+            'externalProviders': ['otzar'],
+            'openPlugin': true,
+          },
+        ],
+      },
+    );
+    final book = ExternalLibraryBook(
+      title: 'Example',
+      id: 123,
+      link: 'https://example.invalid/book',
+      externalLibraryId: 'oh:123',
+    );
+    repo.grantedByPlugin['p1'] = {'app.startup_contributions'};
+    await service.sync([plugin], repo);
+    expect(contextMenu.externalBookActions(book), isEmpty);
+
+    repo.grantedByPlugin['p1'] = {
+      'app.startup_contributions',
+      'reader.context_menu',
+    };
+    await service.sync([plugin], repo);
+    expect(contextMenu.externalBookActions(book).single.$1, 'p1');
+
+    repo.grantedByPlugin['p1'] = {'app.startup_contributions'};
+    await service.sync([plugin], repo);
+    expect(contextMenu.externalBookActions(book), isEmpty);
+  });
 
   test('מקור הרשאות חלופי מוגבל לסנכרון שבו הועבר', () async {
     final plugin = _plugin(startup: _fullStartup());

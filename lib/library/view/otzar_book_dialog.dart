@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:otzaria/theme/app_tokens.dart';
@@ -33,7 +34,15 @@ import 'package:otzaria/widgets/widgets_exports.dart';
 class OtzarBookDialog extends StatefulWidget {
   final ExternalLibraryBook book;
 
-  const OtzarBookDialog({super.key, required this.book});
+  const OtzarBookDialog({
+    super.key,
+    required this.book,
+    this.localAvailabilityForTesting,
+  });
+
+  /// Allows deterministic dialog tests without probing the host's installation.
+  @visibleForTesting
+  final Future<(bool, bool)>? localAvailabilityForTesting;
 
   @override
   State<OtzarBookDialog> createState() => _OtzarBookDialogState();
@@ -55,12 +64,13 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
   @override
   void initState() {
     super.initState();
-    _localAvailability = _isHebrewBook
-        ? Future.value((false, false))
-        : Future.wait([
-            OtzarUtils.canLaunchLocally(),
-            OtzarUtils.checkBookExistence(book.id!),
-          ]).then((results) => (results[0], results[1]));
+    _localAvailability = widget.localAvailabilityForTesting ??
+        (_isHebrewBook
+            ? Future.value((false, false))
+            : Future.wait([
+                OtzarUtils.canLaunchLocally(),
+                OtzarUtils.checkBookExistence(book.id!),
+              ]).then((results) => (results[0], results[1])));
   }
 
   @override

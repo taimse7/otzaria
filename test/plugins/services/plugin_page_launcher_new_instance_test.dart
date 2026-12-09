@@ -1,6 +1,10 @@
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/core/windowing/app_window_keys.dart';
+import 'package:otzaria/models/books.dart';
+import 'package:otzaria/plugins/models/plugin_book_identity.dart';
+import 'package:otzaria/plugins/services/context_menu_registry.dart';
+import 'package:otzaria/plugins/utils/plugin_context_menu_entries.dart';
 import 'package:otzaria/plugins/plugin_constants.dart';
 import 'package:otzaria/plugins/repository/plugin_registry_repository.dart';
 import 'package:otzaria/plugins/services/plugin_page_launcher.dart';
@@ -61,6 +65,53 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
   }
+
+  test('two external book clicks deliver separate catalog identities to JS', () async {
+    final registry = ContextMenuRegistry.forTesting();
+    addTearDown(registry.dispose);
+    final item = registry.registerPayload(_kPid, {
+      'id': 'open-external-demo',
+      'title': 'Open with plugin',
+      'contexts': ['external-book'],
+      'externalProviders': ['otzar'],
+      'openPlugin': true,
+      'newTab': true,
+    });
+    final ids = ['first', 'second'];
+    String? opener(String _) => ids.removeAt(0);
+    launcher.registerInstanceOpener(keys, opener, hasOpenTab: (_) => true);
+    addTearDown(() => launcher.unregisterInstanceOpener(keys, opener));
+
+    for (final id in [101, 202]) {
+      final book = ExternalLibraryBook(
+        title: 'Book $id',
+        id: id,
+        link: 'https://example.invalid/$id',
+        externalLibraryId: 'oh:$id',
+      );
+      await dispatchPluginContextMenuItemClick(
+        dispatcher: dispatcher,
+        pluginId: _kPid,
+        item: item,
+        selection: PluginBookIdentity.externalSelectionOf(book)!,
+        windowKeys: keys,
+      );
+    }
+    launcher.markPageReady(_kPid, instanceId: 'second', isPrimary: false);
+    launcher.markPageReady(_kPid, instanceId: 'first', isPrimary: false);
+    await settle(() => first.jsCalls.length == 2 && second.jsCalls.length == 2);
+    expect(first.jsCalls, hasLength(2));
+    expect(second.jsCalls, hasLength(2));
+    expect(first.jsCalls.first, contains('contextMenu.itemClicked'));
+    expect(first.jsCalls.first, contains('"bookUid":"ext:oh:101"'));
+    expect(first.jsCalls.first, isNot(contains('ext:oh:202')));
+    expect(second.jsCalls.first, contains('contextMenu.itemClicked'));
+    expect(second.jsCalls.first, contains('"bookUid":"ext:oh:202"'));
+    expect(second.jsCalls.first, isNot(contains('ext:oh:101')));
+    expect(first.jsCalls.first, contains('"provider":"otzar"'));
+    expect(second.jsCalls.first, contains('"provider":"otzar"'));
+    expect(launcher.hasPendingFor(_kPid), isFalse);
+  });
 
   test('האירוע נמסר רק למופע החדש, גם כשמופע קיים כבר מוכן', () async {
     final opened = <String>[];

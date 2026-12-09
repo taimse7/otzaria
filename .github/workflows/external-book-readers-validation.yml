@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -51,7 +51,12 @@ jobs:
           test/plugins/services/external_book_actions_test.dart
           test/library/view/external_book_plugin_dialog_test.dart
           test/library/view/library_book_plugin_menu_test.dart
-      - name: Run focused SDK and regression tests
+          test/plugins/services/plugin_installer_service_test.dart
+          test/plugins/services/plugin_startup_contributions_service_test.dart
+          test/plugins/services/plugin_page_launcher_new_instance_test.dart
+      - name: Run focused SDK, installation, event routing and visual tests
+        env:
+          OTZARIA_EXTERNAL_PREVIEW_DIR: build/external-book-evidence
         run: >-
           flutter test --no-pub
           test/plugins/services/external_book_actions_test.dart
@@ -60,3 +65,63 @@ jobs:
           test/library/view/external_book_plugin_dialog_test.dart
           test/library/view/library_book_plugin_menu_test.dart
           test/plugins/plugin_spec_freshness_test.dart
+          test/plugins/services/plugin_installer_service_test.dart
+          test/plugins/services/plugin_page_launcher_new_instance_test.dart
+      - name: Upload actual Flutter render and validated demo package
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: external-book-evidence-${{ matrix.os }}
+          path: build/external-book-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+      # Build the test applications only after the complete focused suite passes.
+      # Version overrides apply to the test artifacts, never to upstream releases.
+      - name: Install Rust for native build hooks
+        uses: dtolnay/rust-toolchain@stable
+      - name: Prepare macOS SQLite assets
+        if: runner.os == 'macOS'
+        run: python3 tool/ci/prepare_sqlite.py --target macos-arm64 --target macos-x64
+      - name: Build compatible macOS debug application
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flutter build macos --debug --no-pub --build-name=0.9.99 --build-number=99900
+          app="$(find build/macos/Build/Products/Debug -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "0.9.99"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = "99900"
+          mkdir -p build/external-book-app/stage
+          ditto "$app" "build/external-book-app/stage/$(basename "$app")"
+          hdiutil create -volname "Otzaria SDK Test" -srcfolder build/external-book-app/stage -format UDZO build/external-book-app/otzaria-sdk-test.dmg
+      - name: Prepare native Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          python tool/ci/prepare_native_build_dependencies.py --platform windows --arch x64 --mode debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build compatible Windows debug application
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          flutter build windows --debug --no-pub --build-name=0.9.99 --build-number=99900
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item 'build/windows/x64/runner/Debug/otzaria.exe'
+          if ($exe.VersionInfo.ProductVersion -notmatch '^0\.9\.99(\+|\.|$)') {
+            throw "Unexpected product version: $($exe.VersionInfo.ProductVersion)"
+          }
+          New-Item -ItemType Directory -Force build/external-book-app | Out-Null
+          Compress-Archive -Path 'build/windows/x64/runner/Debug/*' -DestinationPath build/external-book-app/otzaria-sdk-test.zip
+      - name: Upload test application (no public release)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: external-book-test-app-${{ matrix.os }}
+          path: |
+            build/external-book-app/*.dmg
+            build/external-book-app/*.zip
+          if-no-files-found: error
+          retention-days: 14
