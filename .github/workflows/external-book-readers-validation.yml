@@ -17,7 +17,11 @@ concurrency:
 jobs:
   validate:
     if: github.repository == 'taimse7/otzaria'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
@@ -30,7 +34,9 @@ jobs:
       - name: Resolve pinned dependencies
         run: flutter pub get --enforce-lockfile
       - name: Generate existing SDK prerequisites
+        shell: bash
         run: |
+          set -e
           dart run tool/generate_search_index.dart
           dart run tool/generate_settings_l10n.dart
           dart run tool/plugins/generate_plugin_spec.dart --check
