@@ -9,6 +9,12 @@ import 'package:otzaria/models/books.dart';
 import 'package:otzaria/navigation/view/tab_visuals.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
+import 'package:otzaria/widgets/navigation/app_top_bar.dart';
+import 'package:otzaria/widgets/navigation/reader_nav_center.dart';
+import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
+import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
+import 'package:otzaria/pdf_book/view/pdf_zoom_bar.dart';
+import 'package:otzaria_icons/otzaria_icons.dart';
 
 ExternalReaderRequest request(int id) => ExternalReaderRequest.fromBook(
   ExternalLibraryBook(
@@ -79,7 +85,8 @@ void main() {
     expect(restored.pageNumber, 3);
     expect(restored.isPinned, isTrue);
     expect(clone.pageNumber, 2);
-    expect(tabTypeIconData(restored), isNotNull);
+    expect(tabTypeIconData(restored), OtzariaIcons.document_pdf_24_regular);
+    expect(tabContentIconData(restored), isNull);
     expect(restored.toJson(), isNot(contains('path')));
     expect(restored.request.toJson(), isNot(contains('path')));
   });
@@ -150,17 +157,44 @@ void main() {
       ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
     final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: ExternalReaderScreen(tab: tab, registry: registry)),
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
     ));
     await tester.pumpAndSettle();
     expect(find.byType(RawImage), findsOneWidget);
-    expect(find.text('1 / 3'), findsOneWidget);
+    expect(find.byType(AppTopBar), findsOneWidget);
+    expect(find.byType(ReaderNavCenter), findsOneWidget);
+    expect(find.byType(ReaderPageNumberField), findsOneWidget);
+    expect(find.byType(ResponsiveActionBar), findsOneWidget);
+    expect(find.text('1/3'), findsOneWidget);
     expect(reader.documents.single.renders, [1]);
-    await tester.tap(find.byTooltip('העמוד הבא'));
+    await tester.tap(find.byTooltip('הבא'));
     await tester.pumpAndSettle();
-    expect(find.text('2 / 3'), findsOneWidget);
+    expect(find.text('2/3'), findsOneWidget);
     expect(tab.pageNumber, 2);
     expect(reader.documents.single.renders, [1, 2]);
+    await tester.tap(find.text('2/3'));
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.enterText(find.byType(TextField), '3');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 3);
+    expect(find.text('3/3'), findsOneWidget);
+    await tester.tap(find.byTooltip('הגדל את התצוגה'));
+    await tester.pump();
+    expect(find.byType(PdfZoomBar), findsOneWidget);
+    expect(find.text('125%'), findsOneWidget);
+    expect(reader.documents.single.renders, [1, 2, 3]);
+    await tester.pump(const Duration(seconds: 3));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.reset);
+    await tester.pumpAndSettle();
+    expect(find.byType(AppTopBar), findsOneWidget);
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(reader.documents.single.closes, 1);

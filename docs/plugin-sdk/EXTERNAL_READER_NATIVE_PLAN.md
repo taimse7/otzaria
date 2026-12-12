@@ -40,3 +40,15 @@ Do not claim installed-plugin integration or native end-to-end acceptance yet.
 4. Validate a permitted native adapter with an original unprotected fixture,
    then integrate the separate authorized reader outside the public repository.
    Windows x64 only for CI until further approval.
+
+## Visual parity slice 1 (prepared after validation #6)
+
+Use the exact `AppTopBarLayout`, `AppTopBar`, `ReaderNavCenter`,
+`ResponsiveActionBar`, shared navigation action builders, `PdfZoomBar`,
+reader background tokens and PDF tab icon. Extract the editable page-number
+presentation into `ReaderPageNumberField`; the PDF controller/notifier remains
+in its original adapter. Existing PDF page-field tests are in the focused suite.
+The direct reader's original raster session is unchanged. Do not claim full
+parity: continuous/spread layouts, page sizing and raster-quality policy,
+scrollbars, supported side panels, fit modes, shortcuts, history and paired
+screenshots still require work. PDF-only features are not simulated.

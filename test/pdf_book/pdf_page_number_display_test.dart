@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/pdf_book/view/pdf_page_number_display.dart';
+import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 /// מדמה את המלכוד ב-pdfrx: `pageNumber` של ה-controller מתעדכן רק ב-build
@@ -25,6 +26,43 @@ Widget _wrap(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('PDF and external page indicator share the same geometry', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _wrap(PageNumberDisplay(controller: _StaleController(page: 7))),
+    );
+    final pdfSize = tester.getSize(find.byType(ReaderPageNumberField));
+    final pdfLabelSize = tester.getSize(find.text('7/125'));
+
+    await tester.pumpWidget(
+      _wrap(ReaderPageNumberField(
+        pageNumber: 7,
+        pageCount: 125,
+        onNavigate: (_) {},
+      )),
+    );
+    expect(tester.getSize(find.byType(ReaderPageNumberField)), pdfSize);
+    expect(tester.getSize(find.text('7/125')), pdfLabelSize);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('closing the page indicator cancels delayed focus safely', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _wrap(ReaderPageNumberField(
+        pageNumber: 1,
+        pageCount: 3,
+        onNavigate: (_) {},
+      )),
+    );
+    await tester.tap(find.text('1/3'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'onPageChanged מרענן את המונה בלי אינטראקציה נוספת',
     (tester) async {

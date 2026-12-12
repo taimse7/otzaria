@@ -6,6 +6,8 @@ on:
       - 'lib/plugins/**'
       - 'lib/external_reader/**'
       - 'lib/tabs/**'
+      - 'lib/widgets/navigation/reader_page_number_field.dart'
+      - 'lib/pdf_book/view/pdf_page_number_display.dart'
       - 'lib/navigation/view/tab_visuals.dart'
       - 'lib/library/view/otzar_book_dialog.dart'
       - 'test/**'
@@ -54,6 +56,9 @@ jobs:
           flutter analyze
           lib/external_reader/external_page_reader.dart
           lib/external_reader/external_reader_screen.dart
+          lib/widgets/navigation/reader_page_number_field.dart
+          lib/pdf_book/view/pdf_page_number_display.dart
+          test/pdf_book/pdf_page_number_display_test.dart
           lib/tabs/models/external_reader_tab.dart
           lib/tabs/models/tab.dart
           lib/tabs/reading_screen.dart
@@ -80,6 +85,7 @@ jobs:
           flutter test --no-pub
           test/external_reader/external_reader_test.dart
           test/tabs/reading_screen_regression_test.dart
+          test/pdf_book/pdf_page_number_display_test.dart
           test/tabs/models/tab_decoder_test.dart
           test/navigation/tab_type_icon_data_test.dart
           test/plugins/services/external_book_actions_test.dart

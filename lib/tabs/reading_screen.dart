@@ -717,7 +717,11 @@ class _ReadingScreenState extends State<ReadingScreen>
         ),
       );
     } else if (tab is ExternalReaderTab) {
-      return ExternalReaderScreen(key: ValueKey(tab), tab: tab);
+      return ExternalReaderScreen(
+        key: ValueKey(tab),
+        tab: tab,
+        isInCombinedView: isInCombinedView,
+      );
     } else if (tab is SemanticSearchTab) {
       return SemanticSearchResultsScreen(key: ValueKey(tab), tab: tab);
     } else if (tab is SearchingTab) {

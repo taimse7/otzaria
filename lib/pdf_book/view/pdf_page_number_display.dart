@@ -3,9 +3,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
-import 'package:otzaria/widgets/text/rtl_text_field.dart';
-import 'package:otzaria/widgets/navigation/app_top_bar.dart';
-import 'package:otzaria/widgets/controls/action_buttons.dart';
+import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 
 class PageNumberDisplay extends StatefulWidget {
   final PdfViewerController controller;
@@ -30,26 +28,15 @@ class PageNumberDisplay extends StatefulWidget {
 }
 
 class _PageNumberDisplayState extends State<PageNumberDisplay> {
-  late TextEditingController _textController;
-  bool _isEditing = false;
-  final FocusNode _focusNode = FocusNode();
   int? _lastPage;
   int? _lastCount;
 
   @override
   void initState() {
     super.initState();
-    _textController = TextEditingController();
     widget.controller.addListener(_handlePageChange);
     widget.pageNumberNotifier?.addListener(_handlePageChange);
     _captureControllerState();
-    _focusNode.addListener(() {
-      if (!_focusNode.hasFocus && _isEditing) {
-        setState(() {
-          _isEditing = false;
-        });
-      }
-    });
   }
 
   @override
@@ -72,8 +59,6 @@ class _PageNumberDisplayState extends State<PageNumberDisplay> {
 
   @override
   void dispose() {
-    _textController.dispose();
-    _focusNode.dispose();
     widget.controller.removeListener(_handlePageChange);
     widget.pageNumberNotifier?.removeListener(_handlePageChange);
     super.dispose();
@@ -101,75 +86,20 @@ class _PageNumberDisplayState extends State<PageNumberDisplay> {
   int? get _currentPage =>
       widget.pageNumberNotifier?.value ?? widget.controller.pageNumber;
 
-  void _handleSubmitted(String value) {
-    final page = int.tryParse(value);
-    if (page != null) {
-      final target = page.clamp(1, widget.controller.pageCount);
-      final navigate = widget.onNavigateToPage;
-      if (navigate != null) {
-        navigate(target);
-      } else {
-        widget.controller.goToPage(pageNumber: target);
-      }
-    }
-    setState(() {
-      _isEditing = false;
-    });
-  }
-
-  /// מיקום הדף הוא שדה בסרגל (נערך בהקלדה): גדל עם הטקסט עד
-  /// [AppTopBar.maxFieldTextScale].
   @override
-  Widget build(BuildContext context) =>
-      AppTopBarField(child: _buildContent(context));
-
-  Widget _buildContent(BuildContext context) {
-    if (!widget.controller.isReady) {
-      return SizedBox.shrink();
-    }
-
-    final pageNumber = _currentPage ?? 1;
-    final pageCount = widget.controller.pageCount;
-
-    return Center(
-      child: _isEditing
-          ? SizedBox(
-              width: 65,
-              child: RtlTextField(
-                controller: _textController,
-                focusNode: _focusNode,
-                keyboardType: TextInputType.number,
-                textAlign: TextAlign.center,
-                style: AppTopBar.titleStyle(context),
-                decoration: InputDecoration(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 0,
-                  ),
-                  isDense: true,
-                  hintText: '1-$pageCount',
-                ),
-                onSubmitted: _handleSubmitted,
-              ),
-            )
-          : ActionButton.ghost(
-              tooltip: 'הזן מספר דף',
-              text: '$pageNumber/$pageCount',
-              onPressed: () {
-                setState(() {
-                  _isEditing = true;
-                  _textController.text = pageNumber.toString();
-                });
-                // Ensure the text is selected when editing starts
-                Future.delayed(const Duration(milliseconds: 50), () {
-                  _focusNode.requestFocus();
-                  _textController.selection = TextSelection(
-                    baseOffset: 0,
-                    extentOffset: _textController.text.length,
-                  );
-                });
-              },
-            ),
+  Widget build(BuildContext context) {
+    if (!widget.controller.isReady) return const SizedBox.shrink();
+    return ReaderPageNumberField(
+      pageNumber: _currentPage ?? 1,
+      pageCount: widget.controller.pageCount,
+      onNavigate: (target) {
+        final navigate = widget.onNavigateToPage;
+        if (navigate != null) {
+          navigate(target);
+        } else {
+          widget.controller.goToPage(pageNumber: target);
+        }
+      },
     );
   }
 }

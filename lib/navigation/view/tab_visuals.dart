@@ -29,7 +29,6 @@ import 'package:otzaria_icons/otzaria_icons.dart';
 /// לעמודה האנכית, לחלונית חיפוש הכרטיסיות ולמוק הגרירה.
 IconData? tabContentIconData(OpenedTab tab) {
   if (tab is SearchingTab) return OtzariaIcons.search_24_regular;
-  if (tab is ExternalReaderTab) return OtzariaIcons.book_24_regular;
   if (tab is TextBookTab) return documentFormatIcon(tab.book);
   return null;
 }
@@ -70,7 +69,7 @@ Widget? buildTabTypeIcon(
   if (contentIcon != null) {
     return Icon(contentIcon, size: size, color: resolved);
   }
-  if (tab is PdfBookTab) {
+  if (tab is PdfBookTab || tab is ExternalReaderTab) {
     return Icon(
       OtzariaIcons.document_pdf_24_regular,
       size: size,
@@ -162,7 +161,9 @@ class SearchTabLeading extends StatelessWidget {
 IconData tabTypeIconData(OpenedTab tab) {
   final contentIcon = tabContentIconData(tab);
   if (contentIcon != null) return contentIcon;
-  if (tab is PdfBookTab) return OtzariaIcons.document_pdf_24_regular;
+  if (tab is PdfBookTab || tab is ExternalReaderTab) {
+    return OtzariaIcons.document_pdf_24_regular;
+  }
   if (tab is CombinedTab) return FluentIcons.split_horizontal_24_regular;
   if (tab is ToolTab) return FluentIcons.toolbox_24_regular;
   return FluentIcons.document_24_regular;
