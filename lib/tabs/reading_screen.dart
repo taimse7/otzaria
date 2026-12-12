@@ -17,6 +17,8 @@ import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
 import 'package:otzaria/navigation/bloc/navigation_event.dart';
 import 'package:otzaria/navigation/bloc/navigation_state.dart' show Screen;
 import 'package:otzaria/pdf_book/view/pdf_book_screen.dart';
+import 'package:otzaria/external_reader/external_reader_screen.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/personal_notes/bloc/personal_notes_bloc.dart';
 import 'package:otzaria/plugins/services/plugin_runtime_dispatcher.dart';
 import 'package:otzaria/plugins/services/plugin_text_reader_registry.dart';
@@ -714,6 +716,8 @@ class _ReadingScreenState extends State<ReadingScreen>
           ),
         ),
       );
+    } else if (tab is ExternalReaderTab) {
+      return ExternalReaderScreen(key: ValueKey(tab), tab: tab);
     } else if (tab is SemanticSearchTab) {
       return SemanticSearchResultsScreen(key: ValueKey(tab), tab: tab);
     } else if (tab is SearchingTab) {

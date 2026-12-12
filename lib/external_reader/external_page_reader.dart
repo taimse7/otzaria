@@ -1,0 +1,204 @@
+import 'dart:ui' as ui;
+
+import 'package:otzaria/models/books.dart';
+import 'package:otzaria/plugins/models/plugin_book_identity.dart';
+
+/// Catalog identity only. Neither a filesystem path nor an authorization token.
+class ExternalReaderRequest {
+  final String provider;
+  final String catalogId;
+  final String bookUid;
+  final String title;
+
+  ExternalReaderRequest({
+    required this.provider,
+    required this.catalogId,
+    required this.bookUid,
+    required this.title,
+  }) {
+    if (!const {'otzar', 'hebrewbooks'}.contains(provider) ||
+        catalogId.trim().isEmpty ||
+        bookUid.trim().isEmpty ||
+        title.trim().isEmpty) {
+      throw const FormatException('Invalid external reader identity');
+    }
+  }
+
+  factory ExternalReaderRequest.fromBook(ExternalLibraryBook book) {
+    final external = PluginBookIdentity.externalOf(book);
+    if (external == null || book.link.isEmpty) {
+      throw const FormatException('Book has no supported external identity');
+    }
+    return ExternalReaderRequest(
+      provider: external.provider,
+      catalogId: external.id.toString(),
+      bookUid: PluginBookIdentity.uidOf(book),
+      title: book.title,
+    );
+  }
+
+  factory ExternalReaderRequest.fromJson(Map<String, dynamic> json) =>
+      ExternalReaderRequest(
+        provider: json['provider'] as String,
+        catalogId: json['catalogId'] as String,
+        bookUid: json['bookUid'] as String,
+        title: json['title'] as String,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'provider': provider,
+    'catalogId': catalogId,
+    'bookUid': bookUid,
+    'title': title,
+  };
+}
+
+/// Trusted host adapter, not a JavaScript API. Implementations must independently
+/// authorize every open (including restored tabs), resolve the catalog identity
+/// and open the original source read-only. No intermediate document is required.
+abstract interface class ExternalPageReader {
+  Future<ExternalPageDocument> open(ExternalReaderRequest request);
+}
+
+/// One document per session. Page numbers are 1-based. Returned images belong
+/// to the caller; the adapter must bound rasterization before allocating memory.
+abstract interface class ExternalPageDocument {
+  int get pageCount;
+  Future<ui.Image> renderPage(int pageNumber, {required int maxEdge});
+  Future<void> close();
+}
+
+/// Host-only registration. A restored tab does not install or authorize a reader.
+class ExternalPageReaderRegistry {
+  ExternalPageReaderRegistry();
+
+  static final instance = ExternalPageReaderRegistry();
+
+  final _readers = <(String, String), ExternalPageReader>{};
+
+  void register({
+    required String readerId,
+    required String provider,
+    required ExternalPageReader reader,
+  }) {
+    if (readerId.trim().isEmpty ||
+        !const {'otzar', 'hebrewbooks'}.contains(provider)) {
+      throw ArgumentError('Invalid reader registration');
+    }
+    final key = (readerId, provider);
+    if (_readers.containsKey(key)) {
+      throw StateError('Reader is already registered');
+    }
+    _readers[key] = reader;
+  }
+
+  void unregister({
+    required String readerId,
+    required String provider,
+    required ExternalPageReader reader,
+  }) {
+    final key = (readerId, provider);
+    if (identical(_readers[key], reader)) _readers.remove(key);
+  }
+
+  ExternalPageSession? createSession(
+    String readerId,
+    ExternalReaderRequest request,
+  ) {
+    final reader = _readers[(readerId, request.provider)];
+    if (reader == null) return null;
+    return ExternalPageSession(reader, request);
+  }
+}
+
+/// Lazy, single-document session. No cache, no whole-book render and no PDF
+/// conversion. Only one render can be in flight; closing waits for that render
+/// and disposes any result that has not been delivered.
+class ExternalPageSession {
+  ExternalPageSession(this._reader, this.request);
+
+  static const int maxRasterEdge = 2048;
+  final ExternalPageReader _reader;
+  final ExternalReaderRequest request;
+  Future<ExternalPageDocument>? _opening;
+  Future<ui.Image>? _rendering;
+  Future<void>? _closing;
+  bool _closed = false;
+
+  Future<ExternalPageDocument> _open() {
+    if (_closed) throw StateError('Reader session is closed');
+    return _opening ??= Future<ExternalPageDocument>.sync(
+      () => _reader.open(request),
+    ).then((document) async {
+      if (document.pageCount < 1) {
+        await document.close();
+        throw const FormatException('Empty external document');
+      }
+      return document;
+    });
+  }
+
+  Future<int> pageCount() async {
+    final document = await _open();
+    if (_closed) throw StateError('Reader session is closed');
+    return document.pageCount;
+  }
+
+  Future<ui.Image> renderPage(
+    int pageNumber, {
+    int maxEdge = maxRasterEdge,
+  }) async {
+    if (_closed) throw StateError('Reader session is closed');
+    if (_rendering != null) throw StateError('Render already in flight');
+    if (pageNumber < 1 || maxEdge < 1 || maxEdge > maxRasterEdge) {
+      throw ArgumentError('Invalid page or raster bound');
+    }
+    final work = _render(pageNumber, maxEdge);
+    _rendering = work;
+    try {
+      return await work;
+    } finally {
+      _rendering = null;
+    }
+  }
+
+  Future<ui.Image> _render(int pageNumber, int maxEdge) async {
+    final document = await _open();
+    if (_closed) throw StateError('Reader session is closed');
+    if (pageNumber > document.pageCount) {
+      throw RangeError.range(pageNumber, 1, document.pageCount);
+    }
+    final image = await document.renderPage(pageNumber, maxEdge: maxEdge);
+    if (_closed || image.width > maxEdge || image.height > maxEdge) {
+      image.dispose();
+      throw StateError('Render cancelled or exceeded raster bound');
+    }
+    return image;
+  }
+
+  Future<void> close() {
+    _closed = true;
+    return _closing ??= _close();
+  }
+
+  Future<void> _close() async {
+    final rendering = _rendering;
+    if (rendering != null) {
+      try {
+        await rendering;
+      } catch (_) {
+        // The render caller receives the error; closing must still proceed.
+      }
+    }
+    final opening = _opening;
+    if (opening == null) return;
+    final ExternalPageDocument document;
+    try {
+      document = await opening;
+    } catch (_) {
+      // A failed open has not transferred document ownership to this session.
+      return;
+    }
+    await document.close();
+  }
+}

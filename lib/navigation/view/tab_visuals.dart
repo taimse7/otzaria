@@ -11,6 +11,7 @@ import 'package:otzaria/semantic_search/bloc/semantic_results_bloc.dart';
 import 'package:otzaria/tabs/models/combined_tab.dart';
 import 'package:otzaria/tabs/models/pdf_commentators_tab.dart';
 import 'package:otzaria/tabs/models/pdf_tab.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/search_feedback/semantic_search_strings.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
 import 'package:otzaria/tabs/models/semantic_search_tab.dart';
@@ -28,6 +29,7 @@ import 'package:otzaria_icons/otzaria_icons.dart';
 /// לעמודה האנכית, לחלונית חיפוש הכרטיסיות ולמוק הגרירה.
 IconData? tabContentIconData(OpenedTab tab) {
   if (tab is SearchingTab) return OtzariaIcons.search_24_regular;
+  if (tab is ExternalReaderTab) return OtzariaIcons.book_24_regular;
   if (tab is TextBookTab) return documentFormatIcon(tab.book);
   return null;
 }

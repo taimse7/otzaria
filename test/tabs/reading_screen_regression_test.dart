@@ -7,6 +7,9 @@ import 'package:otzaria/history/bloc/history_bloc.dart';
 import 'package:otzaria/history/bloc/history_event.dart';
 import 'package:otzaria/history/bloc/history_state.dart';
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_reader_screen.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/models/pdf_headings.dart';
 import 'package:otzaria/pdf_book/view/pdf_commentators_tab_screen.dart';
 import 'package:otzaria/personal_notes/bloc/personal_notes_bloc.dart';
@@ -40,6 +43,46 @@ void main() {
 
     setUpAll(() async {
       await Settings.init(cacheProvider: MemorySettingsCache());
+    });
+
+    testWidgets('external book uses the native reading pane', (tester) async {
+      final tab = ExternalReaderTab(
+        readerId: 'unregistered.test.reader',
+        request: ExternalReaderRequest.fromBook(
+          ExternalLibraryBook(
+            title: 'ספר חיצוני לבדיקה',
+            id: 101,
+            link: 'https://example.invalid/101',
+            externalLibraryId: 'oh:101',
+          ),
+        ),
+      );
+      final tabsBloc = StubTabsBloc(
+        TabsState(tabs: [tab], currentTabIndex: 0),
+      );
+      addTearDown(tabsBloc.close);
+      addTearDown(tab.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MultiBlocProvider(
+            providers: [
+              BlocProvider<SettingsBloc>.value(value: StubSettingsBloc()),
+              BlocProvider<PersonalNotesBloc>.value(
+                value: _FakePersonalNotesBloc(),
+              ),
+              BlocProvider<TabsBloc>.value(value: tabsBloc),
+              Provider<FocusRepository>.value(value: FocusRepository()),
+            ],
+            child: const ReadingScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ExternalReaderScreen), findsOneWidget);
+      expect(find.text('קורא הספר אינו זמין'), findsOneWidget);
+      expect(tabsBloc.state.currentTab?.title, 'ספר חיצוני לבדיקה');
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets(

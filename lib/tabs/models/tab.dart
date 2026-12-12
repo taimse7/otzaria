@@ -3,6 +3,7 @@ a tab is either a pdf book or a text book, or a full text search window*/
 
 import 'package:otzaria/tabs/models/external_book_matches.dart';
 import 'package:otzaria/tabs/models/pdf_tab.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/searching_tab.dart';
 import 'package:otzaria/tabs/models/semantic_search_tab.dart';
 import 'package:otzaria/tabs/models/text_tab.dart';
@@ -128,6 +129,8 @@ abstract class OpenedTab {
       return TextBookTab.fromJson(json);
     } else if (type == 'PdfBookTab') {
       return PdfBookTab.fromJson(json);
+    } else if (type == 'ExternalReaderTab') {
+      return ExternalReaderTab.fromJson(json);
     } else if (type == 'CombinedTab') {
       return decodeCombinedTab(json);
     } else if (type == 'ToolTab') {

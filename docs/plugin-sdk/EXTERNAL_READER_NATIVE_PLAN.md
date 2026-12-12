@@ -1,0 +1,42 @@
+# Native external reader: first implementation slice
+
+## Verified integration points at Build 815
+
+- `OpenedTab.fromJson` is the central decoder used by saved tabs and split panes.
+- `ReadingScreen._buildPaneContent` dispatches by actual tab type. `ToolTab`
+  is the tool surface; a title override does not make it a book reader.
+- `TabsBloc` owns adding, closing, cloning and replacing tabs. Recently closed
+  tabs are cloned, so a live document must not be copied with tab metadata.
+- `PluginBookIdentity.externalOf` and `uidOf` carry catalog identity.
+- `OtzarBookDialog` currently dispatches the registered SDK context-menu action.
+  The installed demo remains an event-routing demo, not a direct reader.
+
+## This slice
+
+A host-only provider contract and per-view session, an independent
+`ExternalReaderTab` decoded by `OpenedTab`, a native reader surface selected
+by `ReadingScreen`, and a book icon. No PDF conversion, fake PDF, or ToolTab
+wrapper. The test adapter supplies original synthetic page images. The view
+renders one requested page, limits the requested raster edge to 2048, and
+owns/disposes the returned image. Session close waits for the in-flight render.
+Restored tabs hold metadata, not file paths, handles or authorization.
+
+The trusted adapter must authorize each open and resolve the real source itself.
+This contract is deliberately not exposed to JavaScript, and no production
+provider is registered in this slice. The existing SDK action remains unchanged.
+Do not claim installed-plugin integration or native end-to-end acceptance yet.
+
+## Next integration gates
+
+1. Define the installed plugin-to-host adapter handshake and enforce grants,
+   ownership, catalog/provider identity and revocation, including restored tabs.
+   A persisted request is never authorization. Do not accept arbitrary file paths.
+2. Route the dialog action to a real reading tab through the existing
+   window-specific book-opening/navigation coordinator; keep the legacy actions.
+3. Extend the ReadingScreen routing smoke test to real TabsBloc lifecycle, tab strip, split/clone/restore,
+   history and focus semantics. The first screen is a single-page prototype;
+   continuous scroll, fit modes, viewport-driven raster size, cancellation and
+   bounded shared cache are subsequent work. Do not silently change PDF/text.
+4. Validate a permitted native adapter with an original unprotected fixture,
+   then integrate the separate authorized reader outside the public repository.
+   Windows x64 only for CI until further approval.

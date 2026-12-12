@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:otzaria/theme/app_tokens.dart';
+import 'package:otzaria/theme/layout_tokens.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:otzaria/widgets/dialogs/app_dialog_frame.dart';
 import 'package:otzaria_icons/otzaria_icons.dart';
@@ -89,25 +90,30 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
       builder: (context, snapshot) {
         final loading = snapshot.connectionState == ConnectionState.waiting;
         final (canLaunchLocally, bookExists) = snapshot.data ?? (false, false);
+        final actions = <Widget>[
+          ActionButton.neutral(
+            onPressed: () => Navigator.of(context).pop(),
+            text: 'סגור',
+          ),
+          if (!loading)
+            ..._buildActions(
+              context,
+              canLaunchLocally,
+              bookExists,
+              isOfflineMode,
+            ),
+        ];
+        // Four actions need more room. Keep the existing responsive wrapping
+        // and avoid the large dialog's fullscreen behavior in short windows.
+        final wideActions = actions.length >= 4 &&
+            MediaQuery.sizeOf(context).width >= 760 &&
+            !WindowClass.isShortOf(context);
         return AppDialogFrame(
           title: book.title,
           icon: OtzariaIcons.book_24_regular,
-          // שלוש פעולות לא נכנסות בשורה אחת ברוחב small.
-          size: AppDialogSize.medium,
+          size: wideActions ? AppDialogSize.large : AppDialogSize.medium,
           scrollable: !loading,
-          actions: [
-            ActionButton.neutral(
-              onPressed: () => Navigator.of(context).pop(),
-              text: 'סגור',
-            ),
-            if (!loading)
-              ..._buildActions(
-                context,
-                canLaunchLocally,
-                bookExists,
-                isOfflineMode,
-              ),
-          ],
+          actions: actions,
           child: loading
               ? const Padding(
                   padding: EdgeInsets.all(AppTokens.spaceXL),

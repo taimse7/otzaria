@@ -123,6 +123,13 @@ void main() {
     expect(find.text('פתח באתר'), findsOneWidget);
     expect(find.text('פתח מקומית'), findsOneWidget);
     expect(find.text('פתח באוצריא'), findsOneWidget);
+    final actionCenters = [
+      for (final label in ['סגור', 'פתח באתר', 'פתח באוצריא', 'פתח מקומית'])
+        tester.getCenter(find.text(label)),
+    ];
+    for (final center in actionCenters.skip(1)) {
+      expect(center.dy, closeTo(actionCenters.first.dy, 1));
+    }
     expect(
       tester.getCenter(find.text('פתח באתר')).dx,
       greaterThan(tester.getCenter(find.text('פתח באוצריא')).dx),
@@ -159,6 +166,14 @@ void main() {
         }
       });
     }
+
+    // A narrow window must retain every action, even when wrapping is needed.
+    tester.view.physicalSize = const Size(480, 760);
+    await tester.pumpAndSettle();
+    for (final label in ['סגור', 'פתח באתר', 'פתח באוצריא', 'פתח מקומית']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('external action is opt-in and opens the owning plugin', (

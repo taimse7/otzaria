@@ -4,6 +4,9 @@ on:
     branches: [feature/external-book-readers]
     paths:
       - 'lib/plugins/**'
+      - 'lib/external_reader/**'
+      - 'lib/tabs/**'
+      - 'lib/navigation/view/tab_visuals.dart'
       - 'lib/library/view/otzar_book_dialog.dart'
       - 'test/**'
       - 'docs/plugin-sdk/**'
@@ -20,13 +23,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Require Windows x64
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') {
+            throw 'Only Windows x64 is authorized for this validation'
+          }
       - name: Setup the repository-pinned Flutter SDK
         uses: ./.github/actions/setup-flutter
         with:
@@ -43,6 +52,14 @@ jobs:
       - name: Analyze touched Dart files
         run: >-
           flutter analyze
+          lib/external_reader/external_page_reader.dart
+          lib/external_reader/external_reader_screen.dart
+          lib/tabs/models/external_reader_tab.dart
+          lib/tabs/models/tab.dart
+          lib/tabs/reading_screen.dart
+          lib/navigation/view/tab_visuals.dart
+          test/external_reader/external_reader_test.dart
+          test/tabs/reading_screen_regression_test.dart
           lib/plugins/models/plugin_book_identity.dart
           lib/plugins/models/plugin_context_menu_item.dart
           lib/plugins/services/context_menu_registry.dart
@@ -61,6 +78,10 @@ jobs:
           OTZARIA_EXTERNAL_PREVIEW_DIR: build/external-book-evidence
         run: >-
           flutter test --no-pub
+          test/external_reader/external_reader_test.dart
+          test/tabs/reading_screen_regression_test.dart
+          test/tabs/models/tab_decoder_test.dart
+          test/navigation/tab_type_icon_data_test.dart
           test/plugins/services/external_book_actions_test.dart
           test/plugins/services/context_menu_registry_test.dart
           test/plugins/services/plugin_startup_contributions_service_test.dart
@@ -88,24 +109,6 @@ jobs:
       # Version overrides apply to the test artifacts, never to upstream releases.
       - name: Install Rust for native build hooks
         uses: dtolnay/rust-toolchain@stable
-      - name: Prepare macOS SQLite assets
-        if: runner.os == 'macOS'
-        run: python3 tool/ci/prepare_sqlite.py --target macos-arm64 --target macos-x64
-      - name: Build compatible macOS debug application
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          flutter build macos --debug --no-pub --build-name=0.9.99 --build-number=99900
-          app="$(find build/macos/Build/Products/Debug -maxdepth 1 -name '*.app' -print -quit)"
-          test -n "$app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "0.9.99"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" = "99900"
-          mkdir -p build/external-book-app/stage
-          ditto "$app" "build/external-book-app/stage/$(basename "$app")"
-          hdiutil create -volname "Otzaria SDK Test" -srcfolder build/external-book-app/stage -format UDZO build/external-book-app/otzaria-sdk-test.dmg
       - name: Prepare native Windows dependencies
         if: runner.os == 'Windows'
         shell: pwsh
@@ -130,7 +133,6 @@ jobs:
         with:
           name: external-book-test-app-${{ matrix.os }}
           path: |
-            build/external-book-app/*.dmg
             build/external-book-app/*.zip
           if-no-files-found: error
           retention-days: 14
