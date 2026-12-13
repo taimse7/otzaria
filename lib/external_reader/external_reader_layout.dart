@@ -93,6 +93,41 @@ class ExternalContinuousLayout {
   double extent(int index) => _offsets[index + 1] - _offsets[index];
   double offsetFor(int page) => _offsets[page.clamp(1, count) - 1];
   Rect pageRect(int index) => _pageRects[index];
+
+  /// Anchor the viewport's upper edge to the original page coordinates.
+  /// Fractions outside 0..1 represent the leading/trailing slot margins.
+  ({int page, double fraction}) anchorAt(double offset) {
+    final page = pageAt(offset);
+    final rect = pageRect(page - 1);
+    final start = offsetFor(page);
+    final end = start + extent(page - 1);
+    final y = offset.clamp(start, end).toDouble();
+    final double fraction;
+    if (y < rect.top) {
+      fraction = (y - rect.top) / (rect.top - start);
+    } else if (y > rect.bottom) {
+      fraction = 1 + (y - rect.bottom) / (end - rect.bottom);
+    } else {
+      fraction = (y - rect.top) / rect.height;
+    }
+    return (page: page, fraction: fraction);
+  }
+
+  double offsetForAnchor(({int page, double fraction}) anchor) {
+    final page = anchor.page.clamp(1, count);
+    final rect = pageRect(page - 1);
+    final start = offsetFor(page);
+    final end = start + extent(page - 1);
+    final fraction = anchor.fraction;
+    if (fraction < 0) {
+      return rect.top + fraction * (rect.top - start);
+    }
+    if (fraction > 1) {
+      return rect.bottom + (fraction - 1) * (end - rect.bottom);
+    }
+    return rect.top + fraction * rect.height;
+  }
+
   double get totalExtent => _offsets.last;
   double get tailPadding => math.max(0.0, viewport.height - extent(count - 1));
 

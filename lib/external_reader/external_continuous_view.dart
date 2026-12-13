@@ -71,6 +71,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   List<int> _visiblePages = const [];
   bool _scheduled = false;
   int? _jumpTo;
+  ({int page, double fraction})? _anchor;
   double? _horizontalFraction;
   double _pixelRatio = 1.0;
 
@@ -90,10 +91,11 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
             !_vertical.hasClients ||
             layout.readingPageAt(_vertical.offset) != widget.page)) {
       _jumpTo = widget.page;
+      _anchor = null;
     }
-    if (widget.sizes != oldWidget.sizes) _layout = null;
-    if (widget.zoom != oldWidget.zoom ||
-        widget.fitWidth != oldWidget.fitWidth || widget.sizes != oldWidget.sizes) {
+    if (widget.sizes != oldWidget.sizes) {
+      _layout = null;
+      _anchor = null;
       _jumpTo = widget.page;
     }
     _scheduleSync();
@@ -108,14 +110,16 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       final layout = _layout;
       if (layout == null) return;
       final target = _jumpTo;
+      final anchor = _anchor;
       _jumpTo = null;
-      if (target != null) {
+      _anchor = null;
+      if (target != null || anchor != null) {
         final position = _vertical.position;
+        final offset = target != null
+            ? layout.offsetFor(target)
+            : layout.offsetForAnchor(anchor!);
         _vertical.jumpTo(
-          layout.offsetFor(target).clamp(
-            position.minScrollExtent,
-            position.maxScrollExtent,
-          ),
+          offset.clamp(position.minScrollExtent, position.maxScrollExtent),
         );
       }
       final horizontalFraction = _horizontalFraction;
@@ -174,14 +178,24 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
         _horizontalFraction = max > 0
             ? (_horizontal.offset / max).clamp(0.0, 1.0)
             : 0.5;
+        if (_jumpTo == null &&
+            _anchor == null &&
+            previous != null &&
+            _vertical.hasClients &&
+            _vertical.position.hasContentDimensions) {
+          _anchor = previous.anchorAt(_vertical.offset);
+        }
         _layout = ExternalContinuousLayout(
           pageSizes: widget.sizes,
           viewport: size,
           zoom: widget.zoom,
           fitWidth: widget.fitWidth,
         );
-        _jumpTo = widget.page;
-        _visiblePages = _layout!.visiblePages(_layout!.offsetFor(widget.page));
+        if (_anchor == null) _jumpTo ??= widget.page;
+        final targetOffset = _jumpTo != null
+            ? _layout!.offsetFor(_jumpTo!)
+            : _layout!.offsetForAnchor(_anchor!);
+        _visiblePages = _layout!.visiblePages(targetOffset);
         _scheduleSync();
       }
       final layout = _layout!;

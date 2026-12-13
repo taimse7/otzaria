@@ -264,6 +264,90 @@ void main() {
     expect(spread[1]!.bottom, greaterThan(viewport.height));
   });
 
+  test('continuous anchor preserves page coordinates across layout changes', () {
+    const sizes = [ui.Size(600, 800), ui.Size(600, 800)];
+    final before = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: const ui.Size(800, 600), zoom: 2,
+    );
+    final after = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: const ui.Size(1000, 500), zoom: 3,
+      fitWidth: true,
+    );
+    final rect = before.pageRect(1);
+    final anchor = before.anchorAt(rect.top + rect.height * 0.37);
+    expect(anchor.page, 2);
+    expect(anchor.fraction, closeTo(0.37, 0.000001));
+    final newRect = after.pageRect(1);
+    expect(after.offsetForAnchor(anchor),
+        closeTo(newRect.top + newRect.height * 0.37, 0.000001));
+    expect(after.offsetForAnchor(before.anchorAt(before.offsetFor(2))),
+        closeTo(after.offsetFor(2), 0.000001));
+    expect(after.offsetForAnchor(before.anchorAt(rect.bottom + 4)),
+        closeTo(newRect.bottom + 4, 0.000001));
+  });
+
+  testWidgets('continuous view retains scroll anchor and prioritizes navigation',
+      (tester) async {
+    final reader = _Reader(count: 5);
+    final session = ExternalPageSession(reader, request(101));
+    final sizes = await session.pageSizes();
+    final window = ExternalRasterWindow(session);
+    var page = 2;
+    Future<void> show(double zoom, Size size, {bool fitWidth = false}) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Center(
+          child: SizedBox.fromSize(
+            size: size,
+            child: ExternalContinuousView(
+              sizes: sizes,
+              window: window,
+              page: page,
+              zoom: zoom,
+              fitWidth: fitWidth,
+              active: true,
+              onPageChanged: (value) => page = value,
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    const firstSize = Size(600, 500);
+    await show(2, firstSize);
+    final controller = tester.widget<SingleChildScrollView>(
+      find.byKey(const ValueKey('external-reader-vertical-scroll')),
+    ).controller!;
+    final first = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: firstSize, zoom: 2,
+    );
+    final rect = first.pageRect(1);
+    controller.jumpTo(rect.top + rect.height * 0.35);
+    await tester.pumpAndSettle();
+    expect(page, 2);
+
+    const secondSize = Size(700, 450);
+    await show(3, secondSize);
+    final second = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: secondSize, zoom: 3,
+    );
+    final newRect = second.pageRect(1);
+    expect(controller.offset,
+        closeTo(newRect.top + newRect.height * 0.35, 0.01));
+    expect(page, 2);
+
+    page = 4;
+    await show(2, secondSize, fitWidth: true);
+    final third = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: secondSize, zoom: 2, fitWidth: true,
+    );
+    expect(controller.offset, closeTo(third.offsetFor(4), 0.01));
+    expect(page, 4);
+    await tester.pumpWidget(const SizedBox.shrink());
+    window.dispose();
+    await session.close();
+  });
+
   test('raster demand is bucketed and capped', () {
     expect(externalRasterEdge(const ui.Size(300, 500), 1), 512);
     expect(externalRasterEdge(const ui.Size(300, 501), 2), 1024);
