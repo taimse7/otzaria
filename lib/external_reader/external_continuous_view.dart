@@ -50,6 +50,8 @@ class ExternalContinuousView extends StatefulWidget {
     required this.fitWidth,
     required this.onPageChanged,
     required this.active,
+    this.initialAnchor,
+    this.onAnchorChanged,
   });
 
   final List<ui.Size> sizes;
@@ -59,6 +61,8 @@ class ExternalContinuousView extends StatefulWidget {
   final bool fitWidth;
   final ValueChanged<int> onPageChanged;
   final bool active;
+  final ({int page, double fraction})? initialAnchor;
+  final ValueChanged<({int page, double fraction})>? onAnchorChanged;
 
   @override
   State<ExternalContinuousView> createState() => _ExternalContinuousViewState();
@@ -78,7 +82,8 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   @override
   void initState() {
     super.initState();
-    _jumpTo = widget.page;
+    _anchor = widget.initialAnchor;
+    if (_anchor == null) _jumpTo = widget.page;
     _vertical.addListener(_scheduleSync);
   }
 
@@ -131,6 +136,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       }
       final offset = _vertical.offset.clamp(0.0, layout.totalExtent);
       final page = layout.readingPageAt(offset);
+      widget.onAnchorChanged?.call(layout.anchorAt(offset));
       final visible = layout.visiblePages(offset);
       if (!listEquals(visible, _visiblePages)) {
         setState(() => _visiblePages = visible);

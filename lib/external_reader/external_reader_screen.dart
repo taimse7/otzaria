@@ -61,6 +61,17 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   double _lastReportedZoom = 1.0;
 
   @override
+  void initState() {
+    super.initState();
+    final zoom = widget.tab.zoom;
+    _transform.value = _transform.value.clone()
+      ..setEntry(0, 0, zoom)
+      ..setEntry(1, 1, zoom)
+      ..setEntry(2, 2, zoom);
+    _lastReportedZoom = zoom;
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final active = TickerMode.valuesOf(context).enabled;
@@ -102,7 +113,15 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
       setState(() {
         _sizes = sizes;
         _window = ExternalRasterWindow(session);
-        widget.tab.pageNumber = widget.tab.pageNumber.clamp(1, sizes.length);
+        final tab = widget.tab;
+        final page = tab.pageNumber.clamp(1, sizes.length);
+        final anchor = tab.scrollAnchor;
+        if (page != tab.pageNumber ||
+            (anchor != null && (anchor.page > sizes.length ||
+                (anchor.page - page).abs() > 1))) {
+          tab.scrollAnchor = null;
+        }
+        tab.pageNumber = page;
         _busy = false;
         if (_active) widget.tab.wasRead = true;
       });
@@ -176,7 +195,10 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     matrix.setEntry(0, 3, 0);
     matrix.setEntry(1, 3, 0);
     _transform.value = matrix;
-    setState(() => widget.tab.layoutMode = mode);
+    setState(() {
+      widget.tab.layoutMode = mode;
+      widget.tab.scrollAnchor = null;
+    });
     _requestSpread();
   }
 
@@ -201,7 +223,10 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     if (!_ready || count == null) return;
     final target = page.clamp(1, count);
     if (target == widget.tab.pageNumber) return;
-    setState(() => widget.tab.pageNumber = target);
+    setState(() {
+      widget.tab.pageNumber = target;
+      widget.tab.scrollAnchor = null;
+    });
     _requestSpread();
   }
 
@@ -268,6 +293,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   void _revealZoom() {
     if (!mounted) return;
     _lastReportedZoom = _zoom;
+    widget.tab.zoom = _zoom;
     _zoomTimer?.cancel();
     setState(() => _showZoom = true);
     _requestSpread();
@@ -467,6 +493,12 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                                 zoom: _zoom,
                                 fitWidth: widget.tab.fitWidth,
                                 active: _active,
+                                initialAnchor: widget.tab.scrollAnchor,
+                                onAnchorChanged: (anchor) {
+                                  if (mounted && _active && !widget.tab.layoutMode.isBookView) {
+                                    widget.tab.scrollAnchor = anchor;
+                                  }
+                                },
                                 onPageChanged: (page) {
                                   if (mounted && _active && !widget.tab.layoutMode.isBookView) {
                                     setState(() => widget.tab.pageNumber = page);

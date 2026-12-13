@@ -12,6 +12,8 @@ class ExternalReaderTab extends OpenedTab {
   int pageNumber;
   ExternalReaderLayoutMode layoutMode;
   bool fitWidth;
+  double zoom;
+  ExternalScrollAnchor? scrollAnchor;
 
   /// Runtime-only evidence that the reader opened while visible.
   bool wasRead = false;
@@ -24,8 +26,10 @@ class ExternalReaderTab extends OpenedTab {
     this.pageNumber = 1,
     this.layoutMode = ExternalReaderLayoutMode.continuous,
     this.fitWidth = false,
+    double zoom = 1,
+    this.scrollAnchor,
     super.isPinned,
-  }) : super(request.title) {
+  }) : zoom = _validZoom(zoom), super(request.title) {
     if (readerId.trim().isEmpty || pageNumber < 1) {
       throw const FormatException('Invalid external reading tab');
     }
@@ -43,6 +47,8 @@ class ExternalReaderTab extends OpenedTab {
         orElse: () => ExternalReaderLayoutMode.continuous,
       ),
       fitWidth: json['fitWidth'] == true,
+      zoom: _validZoom(json['zoom']),
+      scrollAnchor: _readAnchor(json['scrollAnchor']),
       isPinned: json['isPinned'] == true,
     );
     tab.title = json['title'] as String? ?? tab.request.title;
@@ -62,10 +68,35 @@ class ExternalReaderTab extends OpenedTab {
     'pageNumber': pageNumber,
     'layoutMode': layoutMode.name,
     'fitWidth': fitWidth,
+    'zoom': zoom,
+    if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
     'isPinned': isPinned,
     if (historySlot != null) 'historySlot': historySlot,
   };
 }
+
+typedef ExternalScrollAnchor = ({int page, double fraction});
+
+double _validZoom(Object? value) =>
+    value is num && value.isFinite && value >= 1 && value <= 4
+        ? value.toDouble()
+        : 1.0;
+
+ExternalScrollAnchor? _readAnchor(Object? value) {
+  if (value is! Map) return null;
+  final page = value['page'];
+  final fraction = value['fraction'];
+  if (page is! int || page < 1 || fraction is! num ||
+      !fraction.isFinite || fraction < -1 || fraction > 2) {
+    return null;
+  }
+  return (page: page, fraction: fraction.toDouble());
+}
+
+Map<String, dynamic> _anchorJson(ExternalScrollAnchor anchor) => {
+  'page': anchor.page,
+  'fraction': anchor.fraction,
+};
 
 String externalReaderBookKey(String readerId, ExternalReaderRequest request) =>
     'external-reader:${jsonEncode([readerId, request.provider, request.bookUid])}';
@@ -77,6 +108,8 @@ class ExternalReaderHistory {
     required this.request,
     required this.layoutMode,
     required this.fitWidth,
+    this.zoom = 1,
+    this.scrollAnchor,
   });
 
   factory ExternalReaderHistory.fromTab(ExternalReaderTab tab) =>
@@ -85,6 +118,8 @@ class ExternalReaderHistory {
         request: tab.request,
         layoutMode: tab.layoutMode,
         fitWidth: tab.fitWidth,
+        zoom: tab.zoom,
+        scrollAnchor: tab.scrollAnchor,
       );
 
   factory ExternalReaderHistory.fromJson(Map<String, dynamic> json) {
@@ -96,6 +131,8 @@ class ExternalReaderHistory {
   final ExternalReaderRequest request;
   final ExternalReaderLayoutMode layoutMode;
   final bool fitWidth;
+  final double zoom;
+  final ExternalScrollAnchor? scrollAnchor;
 
   String get readingBookKey => externalReaderBookKey(readerId, request);
 
@@ -104,6 +141,8 @@ class ExternalReaderHistory {
     'request': request.toJson(),
     'layoutMode': layoutMode.name,
     'fitWidth': fitWidth,
+    'zoom': zoom,
+    if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
   };
 
   ExternalReaderTab open(int page, {String? historySlot}) => ExternalReaderTab(
@@ -112,5 +151,7 @@ class ExternalReaderHistory {
     pageNumber: page < 1 ? 1 : page,
     layoutMode: layoutMode,
     fitWidth: fitWidth,
+    zoom: zoom,
+    scrollAnchor: scrollAnchor,
   )..historySlot = historySlot;
 }
