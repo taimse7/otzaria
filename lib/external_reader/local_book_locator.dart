@@ -18,7 +18,8 @@ final class LocalBookLocator {
   static const _absentTtl = Duration(seconds: 3);
 
   final _clock = Stopwatch()..start();
-  final _cache = LinkedHashMap<int, ({LocalBookPresence value, Duration expires})>();
+  // Non-const map literals preserve insertion order (LRU eviction).
+  final _cache = <int, ({LocalBookPresence value, Duration expires})>{};
   final _pending = <int, _Probe>{};
   final _queue = Queue<_Probe>();
   String? _directory;
