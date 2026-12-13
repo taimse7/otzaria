@@ -11,6 +11,7 @@ import 'package:otzaria/plugins/repository/plugin_registry_repository.dart';
 import 'package:otzaria/plugins/services/plugin_user_folder_grants.dart';
 import 'package:otzaria/plugins/services/plugin_new_tab_page_registry.dart';
 import 'package:otzaria/plugins/view/plugin_new_tab_page_choice.dart';
+import 'package:otzaria/external_reader/external_reader_storage_settings.dart';
 import 'package:otzaria/plugins/services/plugin_new_tab_page_service.dart';
 import 'package:otzaria/core/messages/plugin_messages.dart';
 import 'package:otzaria/core/ui_snack.dart';
@@ -347,6 +348,8 @@ class _PluginSettingsScreenState extends State<PluginSettingsScreen> {
                     ],
                   ),
                 ],
+                if (currentPlugin.enabled)
+                  ExternalReaderStorageSettings(pluginId: currentPlugin.pluginId),
                 if (_userFolders.isNotEmpty) ...[
                   const SizedBox(height: AppTokens.spaceMD),
                   SettingsCard(

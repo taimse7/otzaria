@@ -1,0 +1,161 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_reader_storage_settings.dart';
+import 'package:otzaria/settings/engine/app_settings_store.dart';
+
+import '../helpers/memory_settings_cache.dart';
+
+class _Reader implements ExternalStoragePageReader {
+  ExternalStorageState state = (
+    status: ExternalStorageStatus.unconfigured,
+    label: null,
+  );
+  final selections = <(String, bool)>[];
+  int clears = 0;
+
+  @override
+  Future<ExternalStorageState> storageState() async => state;
+
+  @override
+  Future<ExternalStorageState> selectStorage(
+    String absolutePath, {
+    required bool isDriveRoot,
+  }) async {
+    selections.add((absolutePath, isDriveRoot));
+    state = (status: ExternalStorageStatus.ready, label: absolutePath);
+    return state;
+  }
+
+  @override
+  Future<ExternalStorageState> clearStorage() async {
+    clears++;
+    state = (status: ExternalStorageStatus.unconfigured, label: null);
+    return state;
+  }
+
+  @override
+  Future<bool> isLocallyAvailable(ExternalReaderRequest request) async => false;
+
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) =>
+      throw StateError('Settings must not open books');
+}
+
+void main() {
+  const owner = 'test.reader';
+  late ExternalPageReaderRegistry registry;
+  late _Reader reader;
+  setUpAll(() => Settings.init(cacheProvider: MemorySettingsCache()));
+
+  setUp(() {
+    reader = _Reader();
+    registry = ExternalPageReaderRegistry()
+      ..register(readerId: owner, provider: 'otzar', reader: reader);
+  });
+
+  Future<void> show(
+    WidgetTester tester, {
+    required StoragePicker picker,
+    String pluginId = owner,
+    bool authorized = true,
+  }) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ExternalReaderStorageSettings(
+          pluginId: pluginId,
+          registryForTesting: registry,
+          pickerForTesting: picker,
+          authorizeForTesting: (_) async => authorized,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> finish(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    registry.dispose();
+  }
+
+  testWidgets('owner can choose drive or folder, refresh and clear', (tester) async {
+    await show(tester, picker: (_, {required isDriveRoot}) async =>
+        isDriveRoot ? '/drive' : '/custom');
+    expect(find.text('לא נבחר כונן'), findsOneWidget);
+    await tester.tap(find.text('בחר כונן'));
+    await tester.pumpAndSettle();
+    expect(reader.selections, [('/drive', true)]);
+    expect(find.text('הכונן זוהה בהצלחה'), findsOneWidget);
+    await tester.tap(find.text('בחר תיקייה'));
+    await tester.pumpAndSettle();
+    expect(reader.selections.last, ('/custom', false));
+    reader.state = (status: ExternalStorageStatus.unavailable, label: '/custom');
+    await tester.tap(find.text('בדוק שוב'));
+    await tester.pumpAndSettle();
+    expect(find.text('תיקיית הספרים אינה זמינה'), findsOneWidget);
+    await tester.tap(find.text('הסר בחירה'));
+    await tester.pumpAndSettle();
+    expect(reader.clears, 1);
+    expect(find.text('לא נבחר כונן'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('other plugin cannot configure a registered reader', (tester) async {
+    await show(tester, pluginId: 'other', picker: (_, {required isDriveRoot}) async => '/drive');
+    expect(find.text('בחר כונן'), findsNothing);
+    expect(reader.selections, isEmpty);
+    await finish(tester);
+  });
+
+  testWidgets('denied protection does not invoke picker', (tester) async {
+    var picks = 0;
+    await show(tester, authorized: false, picker: (_, {required isDriveRoot}) async {
+      picks++;
+      return '/drive';
+    });
+    await tester.tap(find.text('בחר כונן'));
+    await tester.pumpAndSettle();
+    expect(picks, 0);
+    expect(reader.selections, isEmpty);
+    await finish(tester);
+  });
+
+  testWidgets('cancelling picker preserves selection', (tester) async {
+    reader.state = (status: ExternalStorageStatus.ready, label: '/old');
+    await show(tester, picker: (_, {required isDriveRoot}) async => null);
+    await tester.tap(find.text('בחר כונן'));
+    await tester.pumpAndSettle();
+    expect(find.text('/old'), findsOneWidget);
+    expect(reader.selections, isEmpty);
+    await finish(tester);
+  });
+
+  testWidgets('registration replacement invalidates pending picker result', (tester) async {
+    final pending = Completer<String?>();
+    await show(tester, picker: (_, {required isDriveRoot}) => pending.future);
+    await tester.tap(find.text('בחר כונן'));
+    await tester.pump();
+    registry.unregister(readerId: owner, provider: 'otzar', reader: reader);
+    registry.register(readerId: owner, provider: 'otzar', reader: reader);
+    pending.complete('/drive');
+    await tester.pumpAndSettle();
+    expect(reader.selections, isEmpty);
+    expect(find.text('לא נבחר כונן'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('closing settings discards pending picker result', (tester) async {
+    final pending = Completer<String?>();
+    await show(tester, picker: (_, {required isDriveRoot}) => pending.future);
+    await tester.tap(find.text('בחר כונן'));
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.complete('/drive');
+    await tester.pumpAndSettle();
+    expect(reader.selections, isEmpty);
+    expect(tester.takeException(), isNull);
+    registry.dispose();
+  });
+}

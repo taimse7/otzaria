@@ -79,6 +79,30 @@ abstract interface class ExternalLocalPageReader implements ExternalPageReader {
   Future<bool> isLocallyAvailable(ExternalReaderRequest request);
 }
 
+/// Ready means a selected location is reachable, not that each document
+/// is authorized or readable.
+enum ExternalStorageStatus { unconfigured, unavailable, ready }
+
+typedef ExternalStorageState = ({
+  ExternalStorageStatus status,
+  String? label,
+});
+
+/// Optional settings capability for a trusted native reader only.
+/// A selection is a read-only preference, not a plugin filesystem grant.
+/// Implementations own persistence, restore, authorization and serialization
+/// across windows. Reject stale operations after revocation and notify the
+/// registry when availability changes.
+abstract interface class ExternalStoragePageReader
+    implements ExternalLocalPageReader {
+  Future<ExternalStorageState> storageState();
+  Future<ExternalStorageState> selectStorage(
+    String absolutePath, {
+    required bool isDriveRoot,
+  });
+  Future<ExternalStorageState> clearStorage();
+}
+
 /// One document per session. Page numbers are 1-based. Returned images belong
 /// to the caller; the adapter must bound rasterization before allocating memory.
 abstract interface class ExternalPageDocument {
@@ -139,6 +163,24 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
     if (!identical(_readers[key]?.reader, reader)) return;
     _readers[key] = (reader: reader, token: Object());
     notifyListeners();
+  }
+
+  /// Settings are opt-in and scoped to a host registration whose reader ID
+  /// equals the owning installed plugin ID.
+  List<String> storageProviders(String pluginId) => List<String>.unmodifiable([
+    for (final entry in _readers.entries)
+      if (entry.key.$1 == pluginId && entry.value.reader is ExternalStoragePageReader)
+        entry.key.$2,
+  ]);
+
+  /// Opaque snapshot for a pending host settings operation. A changed
+  /// registration or availability invalidates the snapshot.
+  Object? storageRevision(String pluginId, String provider) =>
+      _readers[(pluginId, provider)]?.token;
+
+  ExternalStoragePageReader? storageReader(String pluginId, String provider) {
+    final reader = _readers[(pluginId, provider)]?.reader;
+    return reader is ExternalStoragePageReader ? reader : null;
   }
 
   /// Only enumerate registered local capabilities for the selected provider.
