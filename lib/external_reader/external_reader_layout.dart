@@ -43,6 +43,7 @@ class ExternalContinuousLayout {
     required List<Size> pageSizes,
     required this.viewport,
     required this.zoom,
+    this.fitWidth = false,
   }) : _pageRects = [],
        _offsets = [0.0] {
     if (pageSizes.isEmpty ||
@@ -59,8 +60,9 @@ class ExternalContinuousLayout {
       if (!validExternalPageSize(size)) {
         throw ArgumentError('Invalid external page size');
       }
-      final fit = math.min(
-        math.max(1.0, viewport.width - margin * 2) / size.width,
+      final widthScale = math.max(1.0, viewport.width - margin * 2) / size.width;
+      final fit = fitWidth ? widthScale : math.min(
+        widthScale,
         math.max(1.0, viewport.height - margin * 2) / size.height,
       );
       final pageWidth = size.width * fit * zoom;
@@ -82,6 +84,7 @@ class ExternalContinuousLayout {
   static const double margin = 8;
   final Size viewport;
   final double zoom;
+  final bool fitWidth;
   final List<Rect> _pageRects;
   final List<double> _offsets;
 
@@ -135,6 +138,7 @@ Map<int, Rect> externalSpreadRects({
   required List<Size> sizes,
   required Size viewport,
   required bool hasCover,
+  bool fitWidth = false,
 }) {
   if (pages.isEmpty || pages.length > 2 || viewport.isEmpty || !viewport.isFinite) {
     throw ArgumentError('Invalid spread viewport');
@@ -144,12 +148,13 @@ Map<int, Rect> externalSpreadRects({
   final gap = kBookViewSpineGap;
   final width = first.width + gap + second.width;
   final height = math.max(first.height, second.height);
-  final scale = math.min(
-    math.max(1.0, viewport.width - 16) / width,
+  final widthScale = math.max(1.0, viewport.width - 16) / width;
+  final scale = fitWidth ? widthScale : math.min(
+    widthScale,
     math.max(1.0, viewport.height - 16) / height,
   );
   final left = (viewport.width - width * scale) / 2;
-  final top = (viewport.height - height * scale) / 2;
+  final top = math.max(8.0, (viewport.height - height * scale) / 2);
   final cover = hasCover && pages.first == 1 && pages.length == 1;
   return {
     pages.first: Rect.fromLTWH(

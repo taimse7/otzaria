@@ -67,3 +67,14 @@ only those page widgets are built inside the exact scroll extent. Exact PDF scro
 physics, width fit, adaptive high-resolution raster tiles, hidden-tab/global
 budgets and full screenshot parity remain work. No production adapter is
 registered; the test source supplies only original synthetic page metrics/images.
+
+## Visual parity slice 3: fit and raster quality
+
+Shared original fit toolbar action; explicit width/page fit persisted per tab.
+Continuous layout fits each page's width without changing proportions. A spread
+uses common scale and a taller pannable canvas when width fit exceeds the view.
+Raster demand follows logical page dimensions, zoom and display pixel ratio,
+quantized to 512/1024/1536/2048. Reuse higher buckets and retain lower images
+while upgrading; at most three retained and one in-flight image. This is
+bounded adaptive whole-page rasterization, not unlimited zoom or tiled rendering.
+Exact PDF gesture/scroll physics and screenshots still require verification.

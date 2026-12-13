@@ -14,11 +14,14 @@ import 'package:otzaria/navigation/view/tab_visuals.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
+import 'package:otzaria/widgets/navigation/book_view_fit_action.dart';
 import 'package:otzaria/widgets/navigation/reader_nav_center.dart';
 import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
 import 'package:otzaria/pdf_book/view/pdf_zoom_bar.dart';
 import 'package:otzaria_icons/otzaria_icons.dart';
+import 'package:otzaria/settings/engine/app_settings_store.dart';
+import '../helpers/memory_settings_cache.dart';
 
 ExternalReaderRequest request(int id) => ExternalReaderRequest.fromBook(
   ExternalLibraryBook(
@@ -46,6 +49,7 @@ class _Document implements ExternalPageDocument {
   final int count;
   final ui.Size size;
   final renders = <int>[];
+  final edges = <int>[];
   final metrics = <int>[];
   int closes = 0;
   Completer<ui.Image>? pending;
@@ -62,6 +66,7 @@ class _Document implements ExternalPageDocument {
   @override
   Future<ui.Image> renderPage(int pageNumber, {required int maxEdge}) async {
     renders.add(pageNumber);
+    edges.add(maxEdge);
     final work = pending;
     return work == null ? sampleImage() : await work.future;
   }
@@ -91,6 +96,7 @@ class _Reader implements ExternalPageReader {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() => Settings.init(cacheProvider: MemorySettingsCache()));
 
   test('native tab retains title and position, without a runtime document', () {
     final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101))
@@ -103,6 +109,9 @@ void main() {
     expect(restored.request.catalogId, '101');
     expect(restored.pageNumber, 3);
     expect(restored.layoutMode, ExternalReaderLayoutMode.continuous);
+    expect(restored.fitWidth, isFalse);
+    restored.fitWidth = true;
+    expect(restored.clone().fitWidth, isTrue);
     restored.layoutMode = ExternalReaderLayoutMode.bookNoCover;
     expect(restored.clone().layoutMode, ExternalReaderLayoutMode.bookNoCover);
     expect(restored.isPinned, isTrue);
@@ -178,6 +187,9 @@ void main() {
     final registry = ExternalPageReaderRegistry()
       ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
     final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 600);
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       home: Directionality(
         textDirection: TextDirection.rtl,
@@ -212,7 +224,6 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 640);
-    addTearDown(tester.view.reset);
     await tester.pumpAndSettle();
     expect(find.byType(AppTopBar), findsOneWidget);
     expect(find.byType(RawImage), findsOneWidget);
@@ -231,6 +242,139 @@ void main() {
     expect(layout.pageAt(layout.offsetFor(731)), 731);
     expect(layout.visiblePages(layout.offsetFor(731) + 1).length, lessThanOrEqualTo(3));
     expect(layout.visiblePages(layout.offsetFor(1000)), [1000]);
+  });
+
+  test('fit width uses the available width and spread geometry stays proportional', () {
+    const viewport = ui.Size(1000, 600);
+    const sizes = [ui.Size(600, 800), ui.Size(600, 800)];
+    final full = ExternalContinuousLayout(pageSizes: sizes, viewport: viewport, zoom: 1);
+    final wide = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: viewport, zoom: 1, fitWidth: true,
+    );
+    expect(full.pageRect(0).height, closeTo(584, 0.001));
+    expect(wide.pageRect(0).width, closeTo(984, 0.001));
+    expect(wide.pageRect(0).height, greaterThan(viewport.height));
+    expect(wide.readingPageAt(wide.offsetFor(2)), 2);
+    final spread = externalSpreadRects(
+      pages: [1, 2], sizes: sizes, viewport: viewport,
+      hasCover: false, fitWidth: true,
+    );
+    expect(spread[1]!.right, closeTo(992, 0.001));
+    expect(spread[2]!.left, closeTo(8, 0.001));
+    expect(spread[1]!.bottom, greaterThan(viewport.height));
+  });
+
+  test('raster demand is bucketed and capped', () {
+    expect(externalRasterEdge(const ui.Size(300, 500), 1), 512);
+    expect(externalRasterEdge(const ui.Size(300, 501), 2), 1024);
+    expect(externalRasterEdge(const ui.Size(300, 600), 2), 1536);
+    expect(externalRasterEdge(const ui.Size(2000, 4000), 3), 2048);
+    expect(externalRasterEdge(ui.Size.zero, 1), 512);
+  });
+
+  testWidgets('raster upgrades retain prior image and reuse higher buckets', (tester) async {
+    final reader = _Reader();
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    final window = ExternalRasterWindow(session);
+    window.show([1], maxEdges: {1: 512});
+    await tester.pump();
+    final initial = window.imageFor(1);
+    expect(initial, isNotNull);
+    expect(doc.edges, [512]);
+    doc.pending = Completer<ui.Image>();
+    window.show([1], maxEdges: {1: 1024});
+    await tester.pump();
+    expect(window.imageFor(1), same(initial));
+    expect(doc.edges, [512, 1024]);
+    final pending = doc.pending!;
+    doc.pending = null;
+    pending.complete(sampleImage());
+    await tester.pump();
+    expect(window.imageFor(1), isNot(same(initial)));
+    window.show([1], maxEdges: {1: 512});
+    await tester.pump();
+    expect(doc.edges, [512, 1024]);
+    final upgraded = window.imageFor(1);
+    doc.pending = Completer<ui.Image>();
+    window.show([1], maxEdges: {1: 2048});
+    await tester.pump();
+    final failure = doc.pending!;
+    doc.pending = null;
+    failure.completeError(StateError('synthetic rendering failure'));
+    await tester.pump();
+    expect(window.failed(1), isTrue);
+    expect(window.imageFor(1), same(upgraded));
+    expect(doc.edges, [512, 1024, 2048]);
+    window.retry(1);
+    await tester.pump();
+    expect(window.failed(1), isFalse);
+    expect(doc.edges, [512, 1024, 2048, 2048]);
+    expect(window.retainedCount, 1);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('shared fit action preserves page in continuous and spread modes', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1400, 600);
+    addTearDown(tester.view.reset);
+    final reader = _Reader(count: 10);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(
+      readerId: 'test.reader', request: request(101), pageNumber: 2,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final fitWidth = bookViewFitButtonVisual(nextIsPage: false).tooltip;
+    final fitPage = bookViewFitButtonVisual(nextIsPage: true).tooltip;
+    final original = tester.getSize(find.byType(ExternalRasterPage).first);
+    await tester.tap(find.byTooltip(fitWidth));
+    await tester.pumpAndSettle();
+    expect(tab.fitWidth, isTrue);
+    expect(tab.pageNumber, 2);
+    expect(tester.getSize(find.byType(ExternalRasterPage).first).width,
+        greaterThan(original.width));
+    await tester.tap(find.byTooltip(fitPage));
+    await tester.pumpAndSettle();
+    expect(tab.fitWidth, isFalse);
+    expect(tab.pageNumber, 2);
+
+    final menu = find.byType(AppPopupMenuButton<ExternalReaderLayoutMode>);
+    tester.widget<AppPopupMenuButton<ExternalReaderLayoutMode>>(menu)
+        .onSelected!(ExternalReaderLayoutMode.book);
+    await tester.pumpAndSettle();
+    final small = tester.getSize(find.byType(ExternalRasterPage).first);
+    await tester.tap(find.byTooltip(fitWidth));
+    await tester.pumpAndSettle();
+    expect(tab.fitWidth, isTrue);
+    expect(tab.pageNumber, 2);
+    expect(find.byType(RawImage), findsNWidgets(2));
+    expect(tester.getSize(find.byType(ExternalRasterPage).first).height,
+        greaterThan(small.height));
+    final interactive = tester.widget<InteractiveViewer>(
+      find.byType(InteractiveViewer),
+    );
+    await tester.drag(find.byType(InteractiveViewer), const Offset(0, -150));
+    await tester.pumpAndSettle();
+    expect(interactive.transformationController!.value.entry(1, 3), lessThan(0));
+    await tester.tap(find.byTooltip(fitPage));
+    await tester.pumpAndSettle();
+    expect(tab.fitWidth, isFalse);
+    expect(tab.pageNumber, 2);
+    expect(interactive.transformationController!.value.entry(1, 3), 0);
+    expect(reader.documents.length, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
   });
 
   test('metadata validation rejects invalid dimensions without rendering', () async {

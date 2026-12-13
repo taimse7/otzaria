@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'package:otzaria/widgets/feedback/loading_indicator.dart';
 import 'package:otzaria/widgets/misc/app_selection_area.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
 import 'package:otzaria/widgets/navigation/book_view_actions.dart';
+import 'package:otzaria/widgets/navigation/book_view_fit_action.dart';
 import 'package:otzaria/widgets/navigation/reader_nav_center.dart';
 import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
@@ -53,6 +55,9 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   Timer? _zoomTimer;
   bool _showZoom = false;
   Size _viewportSize = Size.zero;
+  Size _spreadCanvas = Size.zero;
+  bool _spreadScheduled = false;
+  double _pixelRatio = 1.0;
   double _lastReportedZoom = 1.0;
 
   @override
@@ -112,21 +117,59 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     }
   }
 
+  Map<int, Rect> _spreadRects() => externalSpreadRects(
+    pages: widget.tab.layoutMode.pagesFor(widget.tab.pageNumber, _pageCount!),
+    sizes: _sizes!,
+    viewport: _viewportSize,
+    hasCover: widget.tab.layoutMode.hasCover,
+    fitWidth: widget.tab.fitWidth,
+  );
+
   void _requestSpread() {
-    if (!_active || !widget.tab.layoutMode.isBookView || !_ready) return;
+    if (_spreadScheduled || !_active || !widget.tab.layoutMode.isBookView ||
+        !_ready) return;
+    _spreadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_active || !widget.tab.layoutMode.isBookView || !_ready) {
-        return;
-      }
-      _window?.show(widget.tab.layoutMode.pagesFor(
-        widget.tab.pageNumber,
-        _pageCount!,
-      ));
+      _spreadScheduled = false;
+      if (!mounted || !_active || !widget.tab.layoutMode.isBookView || !_ready ||
+          _viewportSize.isEmpty || !_viewportSize.isFinite) return;
+      final rects = _spreadRects();
+      _clampSpreadPan();
+      final ratio = _pixelRatio * _zoom;
+      _window?.show(
+        rects.keys.toList(growable: false),
+        maxEdges: {
+          for (final entry in rects.entries)
+            entry.key: externalRasterEdge(entry.value.size, ratio),
+        },
+      );
     });
+  }
+
+  void _clampSpreadPan() {
+    final matrix = _transform.value;
+    final x = matrix.entry(0, 3).clamp(
+      math.min(0.0, _viewportSize.width - _spreadCanvas.width * _zoom),
+      0.0,
+    );
+    final y = matrix.entry(1, 3).clamp(
+      math.min(0.0, _viewportSize.height - _spreadCanvas.height * _zoom),
+      0.0,
+    );
+    if (x != matrix.entry(0, 3) || y != matrix.entry(1, 3)) {
+      _transform.value = matrix.clone()
+        ..setEntry(0, 3, x)
+        ..setEntry(1, 3, y);
+    }
   }
 
   void _setMode(ExternalReaderLayoutMode mode) {
     if (!mounted || mode == widget.tab.layoutMode || !_ready) return;
+    // Preserve the book page and magnification, reset only pan translation.
+    final matrix = _transform.value.clone();
+    matrix.setEntry(0, 3, 0);
+    matrix.setEntry(1, 3, 0);
+    _transform.value = matrix;
     setState(() => widget.tab.layoutMode = mode);
     _requestSpread();
   }
@@ -167,7 +210,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   double get _zoom => _transform.value.getMaxScaleOnAxis().clamp(1.0, 4.0);
 
   void _setZoom(double value) {
-    if (!_ready) return;
+    if (!mounted || !_active || !_ready || !value.isFinite) return;
     final next = value.clamp(1.0, 4.0);
     final matrix = _transform.value.clone();
     final ratio = next / _zoom;
@@ -179,7 +222,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
       0,
       3,
       (center.dx + (matrix.entry(0, 3) - center.dx) * ratio).clamp(
-        _viewportSize.width * (1 - next),
+        math.min(0.0, _viewportSize.width - _spreadCanvas.width * next),
         0.0,
       ),
     );
@@ -187,11 +230,11 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
       1,
       3,
       (center.dy + (matrix.entry(1, 3) - center.dy) * ratio).clamp(
-        _viewportSize.height * (1 - next),
+        math.min(0.0, _viewportSize.height - _spreadCanvas.height * next),
         0.0,
       ),
     );
-    if (next == 1.0) {
+    if (next == 1.0 && !widget.tab.fitWidth) {
       matrix.setIdentity();
     }
     _transform.value = matrix;
@@ -200,13 +243,28 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
 
   void _zoomIn() => _setZoom(_zoom * 1.25);
   void _zoomOut() => _setZoom(_zoom / 1.25);
-  void _resetZoom() => _setZoom(1.0);
+  void _resetZoom() {
+    if (!mounted || !_active || !_ready) return;
+    _transform.value = _transform.value.clone()..setIdentity();
+    _revealZoom();
+  }
+
+  bool get _nextFitIsPage => widget.tab.fitWidth && (_zoom - 1).abs() < 0.01;
+
+  void _toggleFit() {
+    if (!mounted || !_active || !_ready) return;
+    final nextWidth = !_nextFitIsPage;
+    _transform.value = _transform.value.clone()..setIdentity();
+    setState(() => widget.tab.fitWidth = nextWidth);
+    _revealZoom();
+  }
 
   void _revealZoom() {
     if (!mounted) return;
     _lastReportedZoom = _zoom;
     _zoomTimer?.cancel();
     setState(() => _showZoom = true);
+    _requestSpread();
     _zoomTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) setState(() => _showZoom = false);
     });
@@ -338,6 +396,11 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
             overflowMenuOffset: const Offset(0, 8),
             actions: [
               _layoutAction(),
+              buildBookViewFitAction(
+                nextIsPage: _nextFitIsPage,
+                onPressed: _ready ? _toggleFit : null,
+                compact: compact,
+              ),
               ActionButtonData.simple(
                 icon: FluentIcons.zoom_in_24_regular,
                 tooltip: 'הגדל את התצוגה',
@@ -389,12 +452,14 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             _viewportSize = constraints.biggest;
+                            _pixelRatio = MediaQuery.devicePixelRatioOf(context);
                             if (!widget.tab.layoutMode.isBookView) {
                               return ExternalContinuousView(
                                 sizes: _sizes!,
                                 window: _window!,
                                 page: widget.tab.pageNumber,
                                 zoom: _zoom,
+                                fitWidth: widget.tab.fitWidth,
                                 active: _active,
                                 onPageChanged: (page) {
                                   if (mounted && _active && !widget.tab.layoutMode.isBookView) {
@@ -410,14 +475,18 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                             if (_viewportSize.isEmpty || !_viewportSize.isFinite) {
                               return const SizedBox.shrink();
                             }
-                            final rects = externalSpreadRects(
-                              pages: pages,
-                              sizes: _sizes!,
-                              viewport: _viewportSize,
-                              hasCover: widget.tab.layoutMode.hasCover,
+                            final rects = _spreadRects();
+                            _spreadCanvas = Size(
+                              _viewportSize.width,
+                              rects.values.fold<double>(
+                                _viewportSize.height,
+                                (height, rect) => math.max(height, rect.bottom + 8),
+                              ),
                             );
+                            _requestSpread();
                             return InteractiveViewer(
                               transformationController: _transform,
+                              constrained: false,
                               minScale: 1,
                               maxScale: 4,
                               onInteractionUpdate: (_) {
@@ -425,7 +494,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                                   _revealZoom();
                                 }
                               },
-                              child: SizedBox.expand(
+                              child: SizedBox.fromSize(
+                                size: _spreadCanvas,
                                 child: Stack(
                                   children: [
                                     for (final page in pages)

@@ -47,6 +47,7 @@ class ExternalContinuousView extends StatefulWidget {
     required this.window,
     required this.page,
     required this.zoom,
+    required this.fitWidth,
     required this.onPageChanged,
     required this.active,
   });
@@ -55,6 +56,7 @@ class ExternalContinuousView extends StatefulWidget {
   final ExternalRasterWindow window;
   final int page;
   final double zoom;
+  final bool fitWidth;
   final ValueChanged<int> onPageChanged;
   final bool active;
 
@@ -70,6 +72,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   bool _scheduled = false;
   int? _jumpTo;
   double? _horizontalFraction;
+  double _pixelRatio = 1.0;
 
   @override
   void initState() {
@@ -89,7 +92,8 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       _jumpTo = widget.page;
     }
     if (widget.sizes != oldWidget.sizes) _layout = null;
-    if (widget.zoom != oldWidget.zoom || widget.sizes != oldWidget.sizes) {
+    if (widget.zoom != oldWidget.zoom ||
+        widget.fitWidth != oldWidget.fitWidth || widget.sizes != oldWidget.sizes) {
       _jumpTo = widget.page;
     }
     _scheduleSync();
@@ -127,7 +131,13 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       if (!listEquals(visible, _visiblePages)) {
         setState(() => _visiblePages = visible);
       }
-      widget.window.show(visible);
+      widget.window.show(
+        visible,
+        maxEdges: {
+          for (final page in visible)
+            page: externalRasterEdge(layout.pageRect(page - 1).size, _pixelRatio),
+        },
+      );
       if (widget.page != page) widget.onPageChanged(page);
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -146,10 +156,16 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
     builder: (context, constraints) {
       final size = constraints.biggest;
       if (!size.isFinite || size.isEmpty) return const SizedBox.shrink();
+      final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+      if (_pixelRatio != pixelRatio) {
+        _pixelRatio = pixelRatio;
+        _scheduleSync();
+      }
       final previous = _layout;
       if (previous == null ||
           previous.viewport != size ||
           previous.zoom != widget.zoom ||
+          previous.fitWidth != widget.fitWidth ||
           previous.count != widget.sizes.length) {
         final max = _horizontal.hasClients &&
                 _horizontal.position.hasContentDimensions
@@ -162,6 +178,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
           pageSizes: widget.sizes,
           viewport: size,
           zoom: widget.zoom,
+          fitWidth: widget.fitWidth,
         );
         _jumpTo = widget.page;
         _visiblePages = _layout!.visiblePages(_layout!.offsetFor(widget.page));

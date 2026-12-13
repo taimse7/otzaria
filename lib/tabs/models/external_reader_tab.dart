@@ -9,12 +9,14 @@ class ExternalReaderTab extends OpenedTab {
   final ExternalReaderRequest request;
   int pageNumber;
   ExternalReaderLayoutMode layoutMode;
+  bool fitWidth;
 
   ExternalReaderTab({
     required this.readerId,
     required this.request,
     this.pageNumber = 1,
     this.layoutMode = ExternalReaderLayoutMode.continuous,
+    this.fitWidth = false,
     super.isPinned,
   }) : super(request.title) {
     if (readerId.trim().isEmpty || pageNumber < 1) {
@@ -33,6 +35,7 @@ class ExternalReaderTab extends OpenedTab {
         (mode) => mode.name == json['layoutMode'],
         orElse: () => ExternalReaderLayoutMode.continuous,
       ),
+      fitWidth: json['fitWidth'] == true,
       isPinned: json['isPinned'] == true,
     );
     tab.title = json['title'] as String? ?? tab.request.title;
@@ -51,6 +54,7 @@ class ExternalReaderTab extends OpenedTab {
     'title': title,
     'pageNumber': pageNumber,
     'layoutMode': layoutMode.name,
+    'fitWidth': fitWidth,
     'isPinned': isPinned,
     if (historySlot != null) 'historySlot': historySlot,
   };
