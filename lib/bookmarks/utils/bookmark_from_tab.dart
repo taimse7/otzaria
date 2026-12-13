@@ -1,6 +1,7 @@
 import 'package:otzaria/bookmarks/models/bookmark.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/tabs/models/commentators_tab.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/pdf_commentators_tab.dart';
 import 'package:otzaria/tabs/models/pdf_tab.dart';
 import 'package:otzaria/tabs/models/reading_tab_history.dart';
@@ -40,6 +41,25 @@ Future<Bookmark?> bookmarkFromReadingTab(
   String? workspaceName,
   bool useStoredPositionFallback = false,
 }) async {
+  if (tab is ExternalReaderTab) {
+    if (!tab.wasRead && !useStoredPositionFallback) return null;
+    final request = tab.request;
+    final prefix = request.provider == 'otzar' ? 'oh' : 'hb';
+    return Bookmark(
+      ref: '${tab.title} עמוד ${tab.pageNumber}',
+      book: ExternalLibraryBook(
+        title: tab.title,
+        id: int.tryParse(request.catalogId) ?? 0,
+        link: '',
+        externalLibraryId: '$prefix:${request.catalogId}',
+      ),
+      index: tab.pageNumber,
+      workspaceName: workspaceName,
+      historySlot: tab.historySlot,
+      externalReader: ExternalReaderHistory.fromTab(tab),
+    );
+  }
+
   if (tab is CommentatorsTab) {
     final blocState = tab.blocState;
     if (blocState is TextBookLoaded && blocState.visibleIndices.isNotEmpty) {
@@ -174,6 +194,11 @@ Future<Bookmark?> bookmarkFromReadingTab(
 /// ונגזר ממנו PdfCommentatorsTab/CommentatorsTab; אחרת — טאב הספר עצמו.
 /// [screenWidth] — רוחב החלון הפותח (ראה [readingLayoutWidthOf]).
 OpenedTab tabFromBookmark(Bookmark bookmark, {double? screenWidth}) {
+  final external = bookmark.externalReader;
+  if (external != null) {
+    return external.open(bookmark.index, historySlot: bookmark.historySlot)
+      ..title = bookmark.book.title;
+  }
   final openLeftPane = shouldAutoOpenReadingLeftPane(screenWidth: screenWidth);
   if (bookmark.targetKind == BookmarkTargetKind.commentators) {
     if (bookmark.book is PdfBook) {

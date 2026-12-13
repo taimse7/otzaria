@@ -1,4 +1,5 @@
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/bookmarks/models/semantic_search_history.dart';
 import 'package:otzaria/bookmarks/utils/search_history_key.dart';
 import 'package:otzaria/bookmarks/utils/reading_history_key.dart';
@@ -91,6 +92,9 @@ class Bookmark {
   /// ואז השחזור נופל לשדות הבודדים.
   final Map<String, dynamic>? searchConfiguration;
   final BookmarkTargetKind targetKind;
+  final ExternalReaderHistory? externalReader;
+
+  String get readingBookKey => externalReader?.readingBookKey ?? bookIdentity(book);
 
   /// כותרת בכרטיסיית מפרשי PDF, מדויקת יותר ממספר העמוד.
   final String? pdfCommentatorsHeading;
@@ -139,7 +143,7 @@ class Bookmark {
               filterFacets: searchFilterFacets,
             )
       : readingHistoryKey(
-          bookKey: bookIdentity(book),
+          bookKey: readingBookKey,
           targetKind: targetKind.name,
           historySlot: historySlot,
           workspaceId: workspaceId,
@@ -153,7 +157,7 @@ class Bookmark {
   /// ההרכב כאן הוא בדיוק מה ש-`addBookmark` מונע כפילות עליו — זיהוי הספר,
   /// המיקום וסוג היעד — ולכן שתי סימניות אינן יכולות לחלוק אותו.
   String get bookmarkIdentity =>
-      '${bookIdentity(book)}|$index|${targetKind.name}';
+      '$readingBookKey|$index|${targetKind.name}';
 
   // searchConfiguration נשמר בלי ה-facets: השחזור לוקח אותם מהשדות הייעודיים,
   // ועם אלפי ספרים אישיים שני עותקים נוספים משלשים כל רשומת חיפוש (#3380).
@@ -181,6 +185,7 @@ class Bookmark {
     this.proximityScope,
     Map<String, dynamic>? searchConfiguration,
     this.targetKind = BookmarkTargetKind.book,
+    this.externalReader,
     this.pdfCommentatorsHeading,
     this.label,
     this.createdAt,
@@ -227,6 +232,7 @@ class Bookmark {
       proximityScope: proximityScope,
       searchConfiguration: searchConfiguration,
       targetKind: targetKind,
+      externalReader: externalReader,
       pdfCommentatorsHeading: pdfCommentatorsHeading,
       label: clearLabel ? null : (label ?? this.label),
       createdAt: createdAt,
@@ -322,6 +328,9 @@ class Bookmark {
               orElse: () => BookmarkTargetKind.book,
             )
           : BookmarkTargetKind.book,
+      externalReader: json['externalReader'] is Map
+          ? ExternalReaderHistory.fromJson(castMap(json['externalReader']))
+          : null,
       pdfCommentatorsHeading: json['pdfCommentatorsHeading'] as String?,
       label: json['label'] as String?,
       createdAt: json['createdAt'] != null
@@ -385,6 +394,7 @@ class Bookmark {
       'searchConfiguration': searchConfiguration,
       'proximityScope': proximityScope?.name,
       'targetKind': targetKind.name,
+      if (externalReader != null) 'externalReader': externalReader!.toJson(),
       'pdfCommentatorsHeading': ?pdfCommentatorsHeading,
       'label': label,
       'createdAt': createdAt?.toIso8601String(),

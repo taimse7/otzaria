@@ -20,6 +20,7 @@ import 'package:otzaria/models/books.dart';
 import 'package:otzaria/utils/text/text_highlight_range.dart';
 import 'package:otzaria/tabs/models/combined_tab.dart';
 import 'package:otzaria/tabs/models/commentators_tab.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/pdf_commentators_tab.dart';
 import 'package:otzaria/tabs/models/pdf_tab.dart';
 import 'package:otzaria/tabs/models/reading_tab_search_state.dart';
@@ -1268,6 +1269,7 @@ class TabsBloc extends Bloc<TabsEvent, TabsState> {
   String? _readingBookIdentity(OpenedTab tab) => switch (tab) {
     TextBookTab(:final book) => _bookIdentity(book),
     PdfBookTab(:final book) => _bookIdentity(book),
+    ExternalReaderTab() => tab.readingBookKey,
     _ => null,
   };
 
@@ -1347,6 +1349,12 @@ class TabsBloc extends Bloc<TabsEvent, TabsState> {
       );
     }
 
+    if (tab is ExternalReaderTab) {
+      return _normalizeLocationTitle(
+        tab.title,
+        explicitTitle ?? '${tab.title} עמוד ${tab.pageNumber}',
+      );
+    }
     return explicitTitle?.trim().isEmpty ?? true ? null : explicitTitle!.trim();
   }
 
@@ -1435,6 +1443,7 @@ class TabsBloc extends Bloc<TabsEvent, TabsState> {
       return 'page:${tab.pageNumber}';
     }
 
+    if (tab is ExternalReaderTab) return 'page:${tab.pageNumber}';
     return tab.title;
   }
 

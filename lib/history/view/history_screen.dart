@@ -209,10 +209,11 @@ class _HistoryViewState extends State<HistoryView> {
     UiSnack.show(NotesMessages.allHistoryDeleted);
   }
 
-  Widget? _getLeadingIcon(Book book, bool isSearch) {
+  Widget? _getLeadingIcon(Book book, bool isSearch, {bool external = false}) {
     if (isSearch) {
       return const Icon(OtzariaIcons.search_24_regular);
     }
+    if (external) return const Icon(OtzariaIcons.book_pdf_24_regular);
     if (book is! PdfBook && book is! TextBook) return null;
     return Icon(bookFormatIcon(book));
   }
@@ -427,7 +428,8 @@ class _HistoryViewState extends State<HistoryView> {
                 notFoundText: 'לא נמצאו תוצאות',
                 clearAllText: 'מחק את כל ההיסטוריה',
                 leadingIconBuilder: (item) =>
-                    _getLeadingIcon(item.book, item.isSearch),
+                    _getLeadingIcon(item.book, item.isSearch,
+                        external: (item as Bookmark).externalReader != null),
                 // פריט חיפוש מציג ככותרת את השאילתה המפורמטת (אפשרויות
                 // ומרווחים); ההגדרות הכלליות והקטגוריות יורדות לכותרת המשנה
                 // כדי שלא ייראו כחלק מהשאילתה. פריט קריאה מציג את שם הספר.

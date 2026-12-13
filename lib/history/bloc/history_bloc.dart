@@ -240,7 +240,7 @@ class HistoryBloc extends Bloc<HistoryEvent, HistoryState> {
                   other.workspaceName == bookmark.workspaceName &&
                   other.historySlot == bookmark.historySlot &&
                   other.targetKind == bookmark.targetKind &&
-                  bookIdentity(other.book) == bookIdentity(bookmark.book)));
+                  other.readingBookKey == bookmark.readingBookKey));
     }
     final semantic = bookmark.semanticSearch;
     if (semantic != null) {

@@ -6,6 +6,8 @@ on:
       - 'lib/plugins/**'
       - 'lib/external_reader/**'
       - 'lib/tabs/**'
+      - 'lib/bookmarks/**'
+      - 'lib/history/**'
       - 'lib/widgets/navigation/reader_page_number_field.dart'
       - 'lib/pdf_book/view/pdf_page_number_display.dart'
       - 'lib/navigation/view/tab_visuals.dart'
@@ -63,6 +65,12 @@ jobs:
           lib/pdf_book/view/pdf_page_number_display.dart
           test/pdf_book/pdf_page_number_display_test.dart
           lib/tabs/models/external_reader_tab.dart
+          lib/bookmarks/models/bookmark.dart
+          lib/bookmarks/utils/bookmark_from_tab.dart
+          lib/history/bloc/history_bloc.dart
+          lib/history/view/history_screen.dart
+          lib/tabs/view/recent_books_empty_state.dart
+          lib/tabs/bloc/tabs_bloc.dart
           lib/tabs/models/tab.dart
           lib/tabs/reading_screen.dart
           lib/navigation/view/tab_visuals.dart

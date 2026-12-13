@@ -28,10 +28,12 @@ List<Bookmark> recentReadingBooks(List<Bookmark> history, {int limit = 4}) {
   final seen = <String>{};
   if (limit <= 0) return result;
   for (final item in history) {
-    if (item.isSearch || (item.book is! TextBook && item.book is! PdfBook)) {
+    if (item.isSearch ||
+        (item.externalReader == null &&
+            item.book is! TextBook && item.book is! PdfBook)) {
       continue;
     }
-    if (!seen.add(bookIdentity(item.book))) continue;
+    if (!seen.add(item.readingBookKey)) continue;
     result.add(item);
     if (result.length == limit) break;
   }
@@ -101,7 +103,9 @@ class RecentBooksEmptyState extends StatelessWidget {
                           child: Row(
                             children: [
                               Icon(
-                                bookFormatIcon(bookmark.book),
+                                bookmark.externalReader != null
+                                    ? OtzariaIcons.book_pdf_24_regular
+                                    : bookFormatIcon(bookmark.book),
                                 size: AppTokens.iconMD,
                               ),
                               const SizedBox(width: AppTokens.spaceSM),

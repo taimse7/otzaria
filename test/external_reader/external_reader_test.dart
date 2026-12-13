@@ -10,6 +10,9 @@ import 'package:otzaria/external_reader/external_raster_window.dart';
 import 'package:otzaria/external_reader/external_continuous_view.dart';
 import 'package:otzaria/widgets/misc/app_menu_exports.dart';
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/bookmarks/models/bookmark.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/tabs/view/recent_books_empty_state.dart';
 import 'package:otzaria/navigation/view/tab_visuals.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
@@ -122,6 +125,59 @@ void main() {
     expect(restored.request.toJson(), isNot(contains('path')));
   });
 
+  test('external history round trip preserves provider, reader and reading state', () async {
+    final tab = ExternalReaderTab(
+      readerId: 'test.reader',
+      request: request(101),
+      pageNumber: 3,
+      layoutMode: ExternalReaderLayoutMode.bookNoCover,
+      fitWidth: true,
+      isPinned: true,
+    )..historySlot = 'slot';
+    expect(await bookmarkFromReadingTab(tab), isNull);
+    tab.wasRead = true;
+    final captured = (await bookmarkFromReadingTab(tab, workspaceName: 'desk'))!;
+    tab.pageNumber = 5;
+    tab.fitWidth = false;
+    final saved = Bookmark.fromJson(captured.copyWith(workspaceId: 'desk-id').toJson());
+    expect(saved.historyKey, contains('desk-id'));
+    expect(saved.book, isA<ExternalLibraryBook>());
+    expect((saved.book as ExternalLibraryBook).link, isEmpty);
+    expect(saved.index, 3);
+    expect(saved.externalReader!.request.bookUid, 'ext:oh:101');
+    final restored = tabFromBookmark(saved) as ExternalReaderTab;
+    expect(restored.readerId, 'test.reader');
+    expect(restored.pageNumber, 3);
+    expect(restored.layoutMode, ExternalReaderLayoutMode.bookNoCover);
+    expect(restored.fitWidth, isTrue);
+    expect(restored.historySlot, 'slot');
+    expect(restored.wasRead, isFalse);
+    expect(restored.isPinned, isFalse);
+    expect(saved.toJson()['externalReader'], isNot(contains('path')));
+    expect(recentReadingBooks([saved, captured]), [saved]);
+
+    final other = ExternalReaderTab(
+      readerId: 'other.reader', request: request(101), pageNumber: 3,
+    );
+    final otherHistory = (await bookmarkFromReadingTab(
+      other, useStoredPositionFallback: true,
+    ))!;
+    expect(otherHistory.readingBookKey, isNot(saved.readingBookKey));
+    final hb = ExternalReaderTab(
+      readerId: 'test.reader',
+      request: ExternalReaderRequest(
+        provider: 'hebrewbooks', catalogId: '101',
+        bookUid: 'ext:hb:101', title: 'Book 101',
+      ),
+    );
+    final hbHistory = (await bookmarkFromReadingTab(
+      hb, useStoredPositionFallback: true,
+    ))!;
+    final local = Bookmark(ref: 'Local', book: TextBook(title: 'Local', id: 101), index: 0);
+    expect(recentReadingBooks([saved, otherHistory, hbHistory, local]).length, 4);
+    expect(Bookmark.fromJson(local.toJson()).externalReader, isNull);
+  });
+
   test('sessions isolate books, render only requested pages and close once', () async {
     final reader = _Reader();
     final registry = ExternalPageReaderRegistry()
@@ -208,6 +264,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('2/3'), findsOneWidget);
     expect(tab.pageNumber, 2);
+    expect((await bookmarkFromReadingTab(tab))!.index, 2);
     expect(reader.documents.single.renders, [1, 2]);
     await tester.tap(find.text('2/3'));
     await tester.pump(const Duration(milliseconds: 60));

@@ -71,6 +71,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
         _started = true;
         unawaited(_start());
       } else {
+        if (_ready) widget.tab.wasRead = true;
         _requestSpread();
       }
     } else {
@@ -103,6 +104,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
         _window = ExternalRasterWindow(session);
         widget.tab.pageNumber = widget.tab.pageNumber.clamp(1, sizes.length);
         _busy = false;
+        if (_active) widget.tab.wasRead = true;
       });
       _requestSpread();
     } catch (_) {

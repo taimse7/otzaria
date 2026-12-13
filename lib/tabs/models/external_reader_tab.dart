@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/external_reader/external_reader_layout.dart';
 import 'package:otzaria/tabs/models/tab.dart';
@@ -10,6 +12,11 @@ class ExternalReaderTab extends OpenedTab {
   int pageNumber;
   ExternalReaderLayoutMode layoutMode;
   bool fitWidth;
+
+  /// Runtime-only evidence that the reader opened while visible.
+  bool wasRead = false;
+
+  String get readingBookKey => externalReaderBookKey(readerId, request);
 
   ExternalReaderTab({
     required this.readerId,
@@ -58,4 +65,52 @@ class ExternalReaderTab extends OpenedTab {
     'isPinned': isPinned,
     if (historySlot != null) 'historySlot': historySlot,
   };
+}
+
+String externalReaderBookKey(String readerId, ExternalReaderRequest request) =>
+    'external-reader:${jsonEncode([readerId, request.provider, request.bookUid])}';
+
+/// Immutable persisted reading target. Contains catalog identity only.
+class ExternalReaderHistory {
+  const ExternalReaderHistory({
+    required this.readerId,
+    required this.request,
+    required this.layoutMode,
+    required this.fitWidth,
+  });
+
+  factory ExternalReaderHistory.fromTab(ExternalReaderTab tab) =>
+      ExternalReaderHistory(
+        readerId: tab.readerId,
+        request: tab.request,
+        layoutMode: tab.layoutMode,
+        fitWidth: tab.fitWidth,
+      );
+
+  factory ExternalReaderHistory.fromJson(Map<String, dynamic> json) {
+    final tab = ExternalReaderTab.fromJson(json);
+    return ExternalReaderHistory.fromTab(tab);
+  }
+
+  final String readerId;
+  final ExternalReaderRequest request;
+  final ExternalReaderLayoutMode layoutMode;
+  final bool fitWidth;
+
+  String get readingBookKey => externalReaderBookKey(readerId, request);
+
+  Map<String, dynamic> toJson() => {
+    'readerId': readerId,
+    'request': request.toJson(),
+    'layoutMode': layoutMode.name,
+    'fitWidth': fitWidth,
+  };
+
+  ExternalReaderTab open(int page, {String? historySlot}) => ExternalReaderTab(
+    readerId: readerId,
+    request: request,
+    pageNumber: page < 1 ? 1 : page,
+    layoutMode: layoutMode,
+    fitWidth: fitWidth,
+  )..historySlot = historySlot;
 }
