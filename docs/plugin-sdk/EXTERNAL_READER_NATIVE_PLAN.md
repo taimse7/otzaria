@@ -52,3 +52,18 @@ The direct reader's original raster session is unchanged. Do not claim full
 parity: continuous/spread layouts, page sizing and raster-quality policy,
 scrollbars, supported side panels, fit modes, shortcuts, history and paired
 screenshots still require work. PDF-only features are not simulated.
+
+## Visual parity slice 2
+
+Introduce original page metrics (no rasterization needed for layout), continuous
+indexed scrolling, cover/no-cover spreads using the existing PDF spread helpers,
+and per-tab persisted display mode. Only the most recent viewport window may
+publish images. Three retained rasters at up to 2048 pixels per edge plus one
+in-flight raster is a per-view logical bound (up to 64 MiB RGBA), not a process-wide GPU memory guarantee.
+Hidden tabs defer opening and release viewport rasters. The continuous view uses
+page-fit slots with a minimum half-viewport height, separate horizontal panning,
+and native scrollbars. Prefix metrics and binary search locate the visible range;
+only those page widgets are built inside the exact scroll extent. Exact PDF scroll
+physics, width fit, adaptive high-resolution raster tiles, hidden-tab/global
+budgets and full screenshot parity remain work. No production adapter is
+registered; the test source supplies only original synthetic page metrics/images.

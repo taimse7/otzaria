@@ -56,6 +56,9 @@ jobs:
           flutter analyze
           lib/external_reader/external_page_reader.dart
           lib/external_reader/external_reader_screen.dart
+          lib/external_reader/external_reader_layout.dart
+          lib/external_reader/external_raster_window.dart
+          lib/external_reader/external_continuous_view.dart
           lib/widgets/navigation/reader_page_number_field.dart
           lib/pdf_book/view/pdf_page_number_display.dart
           test/pdf_book/pdf_page_number_display_test.dart

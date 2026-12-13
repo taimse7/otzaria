@@ -1,4 +1,5 @@
 import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_reader_layout.dart';
 import 'package:otzaria/tabs/models/tab.dart';
 
 /// Native reading tab, not a ToolTab and not a PdfBookTab. Persist only catalog
@@ -7,11 +8,13 @@ class ExternalReaderTab extends OpenedTab {
   final String readerId;
   final ExternalReaderRequest request;
   int pageNumber;
+  ExternalReaderLayoutMode layoutMode;
 
   ExternalReaderTab({
     required this.readerId,
     required this.request,
     this.pageNumber = 1,
+    this.layoutMode = ExternalReaderLayoutMode.continuous,
     super.isPinned,
   }) : super(request.title) {
     if (readerId.trim().isEmpty || pageNumber < 1) {
@@ -26,6 +29,10 @@ class ExternalReaderTab extends OpenedTab {
         Map<String, dynamic>.from(json['request'] as Map),
       ),
       pageNumber: json['pageNumber'] as int? ?? 1,
+      layoutMode: ExternalReaderLayoutMode.values.firstWhere(
+        (mode) => mode.name == json['layoutMode'],
+        orElse: () => ExternalReaderLayoutMode.continuous,
+      ),
       isPinned: json['isPinned'] == true,
     );
     tab.title = json['title'] as String? ?? tab.request.title;
@@ -43,6 +50,7 @@ class ExternalReaderTab extends OpenedTab {
     'request': request.toJson(),
     'title': title,
     'pageNumber': pageNumber,
+    'layoutMode': layoutMode.name,
     'isPinned': isPinned,
     if (historySlot != null) 'historySlot': historySlot,
   };

@@ -3,6 +3,15 @@ import 'dart:ui' as ui;
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/plugins/models/plugin_book_identity.dart';
 
+/// Logical page metrics are bounded before layout arithmetic.
+bool validExternalPageSize(ui.Size size) =>
+    size.width.isFinite &&
+    size.height.isFinite &&
+    size.width >= 1 &&
+    size.height >= 1 &&
+    size.width <= 1000000 &&
+    size.height <= 1000000;
+
 /// Catalog identity only. Neither a filesystem path nor an authorization token.
 class ExternalReaderRequest {
   final String provider;
@@ -64,6 +73,9 @@ abstract interface class ExternalPageReader {
 /// to the caller; the adapter must bound rasterization before allocating memory.
 abstract interface class ExternalPageDocument {
   int get pageCount;
+
+  /// Original page dimensions, available after open without rasterizing pages.
+  ui.Size pageSize(int pageNumber);
   Future<ui.Image> renderPage(int pageNumber, {required int maxEdge});
   Future<void> close();
 }
@@ -142,6 +154,24 @@ class ExternalPageSession {
     final document = await _open();
     if (_closed) throw StateError('Reader session is closed');
     return document.pageCount;
+  }
+
+  Future<List<ui.Size>> pageSizes() async {
+    final document = await _open();
+    if (_closed) throw StateError('Reader session is closed');
+    final count = document.pageCount;
+    if (count < 1 || count > 100000) {
+      throw const FormatException('Unsupported external page count');
+    }
+    return List<ui.Size>.unmodifiable(
+      List.generate(count, (index) {
+        final size = document.pageSize(index + 1);
+        if (!validExternalPageSize(size)) {
+          throw const FormatException('Invalid external page dimensions');
+        }
+        return size;
+      }, growable: false),
+    );
   }
 
   Future<ui.Image> renderPage(

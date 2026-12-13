@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:otzaria/theme/app_density.dart';
 import 'package:otzaria/theme/app_surfaces.dart';
-import 'package:otzaria/theme/app_tokens.dart';
 import 'package:otzaria/widgets/feedback/loading_indicator.dart';
 import 'package:otzaria/widgets/misc/app_selection_area.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
@@ -15,9 +14,14 @@ import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
 import 'package:otzaria/pdf_book/view/pdf_zoom_bar.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_reader_layout.dart';
+import 'package:otzaria/external_reader/external_raster_window.dart';
+import 'package:otzaria/external_reader/external_continuous_view.dart';
+import 'package:otzaria/widgets/misc/app_menu_exports.dart';
+import 'package:otzaria_icons/otzaria_icons.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 
-/// First native direct-reader surface. Single-page navigation with pan/zoom.
+/// Native direct-reader surface with continuous and spread layouts.
 /// The host adapter resolves and renders the original source, not a PDF file.
 class ExternalReaderScreen extends StatefulWidget {
   const ExternalReaderScreen({
@@ -37,9 +41,12 @@ class ExternalReaderScreen extends StatefulWidget {
 
 class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   ExternalPageSession? _session;
-  ui.Image? _image;
-  int? _pageCount;
+  ExternalRasterWindow? _window;
+  List<ui.Size>? _sizes;
+  int? get _pageCount => _sizes?.length;
   bool _busy = true;
+  bool _active = false;
+  bool _started = false;
   String? _error;
   final _navPlacement = ReaderNavPlacement();
   final _transform = TransformationController();
@@ -49,9 +56,24 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   double _lastReportedZoom = 1.0;
 
   @override
-  void initState() {
-    super.initState();
-    unawaited(_start());
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (_active == active && _started) return;
+    _active = active;
+    if (active) {
+      if (!_started) {
+        _started = true;
+        unawaited(_start());
+      } else {
+        _requestSpread();
+      }
+    } else {
+      // Hidden tabs retain document identity and position, but not rasters.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_active) _window?.show(const []);
+      });
+    }
   }
 
   Future<void> _start() async {
@@ -69,11 +91,19 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     }
     _session = session;
     try {
-      final count = await session.pageCount();
+      final sizes = await session.pageSizes();
       if (!mounted) return;
-      _pageCount = count;
-      await _showPage(widget.tab.pageNumber.clamp(1, count).toInt());
+      setState(() {
+        _sizes = sizes;
+        _window = ExternalRasterWindow(session);
+        widget.tab.pageNumber = widget.tab.pageNumber.clamp(1, sizes.length);
+        _busy = false;
+      });
+      _requestSpread();
     } catch (_) {
+      unawaited(session.close().catchError((Object error) {
+        debugPrint('External reader close failed: ${error.runtimeType}');
+      }));
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -82,40 +112,30 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     }
   }
 
-  Future<void> _showPage(int page) async {
-    final session = _session;
-    if (session == null || !mounted) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final image = await session.renderPage(page);
-      if (!mounted) {
-        image.dispose();
+  void _requestSpread() {
+    if (!_active || !widget.tab.layoutMode.isBookView || !_ready) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_active || !widget.tab.layoutMode.isBookView || !_ready) {
         return;
       }
-      final previous = _image;
-      setState(() {
-        _image = image;
-        widget.tab.pageNumber = page;
-        _busy = false;
-      });
-      previous?.dispose();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = 'לא ניתן להציג את העמוד';
-      });
-    }
+      _window?.show(widget.tab.layoutMode.pagesFor(
+        widget.tab.pageNumber,
+        _pageCount!,
+      ));
+    });
+  }
+
+  void _setMode(ExternalReaderLayoutMode mode) {
+    if (!mounted || mode == widget.tab.layoutMode || !_ready) return;
+    setState(() => widget.tab.layoutMode = mode);
+    _requestSpread();
   }
 
   @override
   void dispose() {
     _zoomTimer?.cancel();
     _transform.dispose();
-    _image?.dispose();
+    _window?.dispose();
     final session = _session;
     if (session != null) {
       unawaited(session.close().catchError((Object error) {
@@ -131,17 +151,20 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     final count = _pageCount;
     if (!_ready || count == null) return;
     final target = page.clamp(1, count);
-    if (target != widget.tab.pageNumber || _image == null) {
-      unawaited(_showPage(target));
-    }
+    if (target == widget.tab.pageNumber) return;
+    setState(() => widget.tab.pageNumber = target);
+    _requestSpread();
   }
 
   void _first() => _navigate(1);
-  void _previous() => _navigate(widget.tab.pageNumber - 1);
-  void _next() => _navigate(widget.tab.pageNumber + 1);
+  void _previous() =>
+      _navigate(widget.tab.layoutMode.previous(widget.tab.pageNumber));
+  void _next() => _navigate(
+    widget.tab.layoutMode.next(widget.tab.pageNumber, _pageCount ?? 1),
+  );
   void _last() => _navigate(_pageCount ?? 1);
 
-  double get _zoom => _transform.value.getMaxScaleOnAxis();
+  double get _zoom => _transform.value.getMaxScaleOnAxis().clamp(1.0, 4.0);
 
   void _setZoom(double value) {
     if (!_ready) return;
@@ -212,6 +235,63 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     ),
   );
 
+  List<AppMenuEntry<ExternalReaderLayoutMode>> _layoutEntries() {
+    final mode = widget.tab.layoutMode;
+    return [
+      const AppMenuEntry(
+        value: ExternalReaderLayoutMode.continuous,
+        label: 'תצוגה רגילה',
+        icon: OtzariaIcons.book_24_regular,
+      ),
+      AppMenuEntry(
+        value: mode.isBookView ? mode : ExternalReaderLayoutMode.book,
+        label: 'תצוגת ספר',
+        icon: OtzariaIcons.book_open_medium_lines_24_regular,
+      ),
+      if (mode.isBookView)
+        AppMenuEntry(
+          value: mode.hasCover
+              ? ExternalReaderLayoutMode.bookNoCover
+              : ExternalReaderLayoutMode.book,
+          label: mode.hasCover
+              ? 'היפוך כיוון: התחלת הספר מימין (ללא עמוד ריק)'
+              : 'היפוך כיוון: התחלת הספר משמאל (עם עמוד ריק)',
+          icon: FluentIcons.arrow_swap_24_regular,
+        ),
+    ];
+  }
+
+  ActionButtonData _layoutAction() {
+    final mode = widget.tab.layoutMode;
+    final icon = mode.isBookView
+        ? OtzariaIcons.book_open_medium_lines_24_regular
+        : OtzariaIcons.book_24_regular;
+    final entries = _layoutEntries();
+    return ActionButtonData(
+      widget: AppPopupMenuButton<ExternalReaderLayoutMode>(
+        tooltip: 'בחר מצב תצוגה',
+        iconData: icon,
+        icon: Icon(icon),
+        enabled: _ready,
+        initialValue: mode,
+        entries: entries,
+        onSelected: _setMode,
+      ),
+      icon: icon,
+      tooltip: 'מצב תצוגה',
+      actionId: ToolbarActionId.viewMode,
+      submenuItems: [
+        for (final entry in entries)
+          ActionButtonData(
+            widget: const SizedBox.shrink(),
+            icon: entry.icon,
+            tooltip: entry.label,
+            onPressed: _ready ? () => _setMode(entry.value) : null,
+          ),
+      ],
+    );
+  }
+
   Widget _toolbar(BuildContext context) {
     final compact = AppDensity.of(context).isCompact;
     final title = AppSelectionArea(
@@ -257,6 +337,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
           widget: ResponsiveActionBar(
             overflowMenuOffset: const Offset(0, 8),
             actions: [
+              _layoutAction(),
               ActionButtonData.simple(
                 icon: FluentIcons.zoom_in_24_regular,
                 tooltip: 'הגדל את התצוגה',
@@ -308,6 +389,33 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             _viewportSize = constraints.biggest;
+                            if (!widget.tab.layoutMode.isBookView) {
+                              return ExternalContinuousView(
+                                sizes: _sizes!,
+                                window: _window!,
+                                page: widget.tab.pageNumber,
+                                zoom: _zoom,
+                                active: _active,
+                                onPageChanged: (page) {
+                                  if (mounted && _active && !widget.tab.layoutMode.isBookView) {
+                                    setState(() => widget.tab.pageNumber = page);
+                                  }
+                                },
+                              );
+                            }
+                            final pages = widget.tab.layoutMode.pagesFor(
+                              widget.tab.pageNumber,
+                              _pageCount!,
+                            );
+                            if (_viewportSize.isEmpty || !_viewportSize.isFinite) {
+                              return const SizedBox.shrink();
+                            }
+                            final rects = externalSpreadRects(
+                              pages: pages,
+                              sizes: _sizes!,
+                              viewport: _viewportSize,
+                              hasCover: widget.tab.layoutMode.hasCover,
+                            );
                             return InteractiveViewer(
                               transformationController: _transform,
                               minScale: 1,
@@ -317,13 +425,19 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                                   _revealZoom();
                                 }
                               },
-                              child: Padding(
-                                padding: const EdgeInsets.all(AppTokens.spaceSM),
-                                child: SizedBox.expand(
-                                  child: RawImage(
-                                    image: _image,
-                                    fit: BoxFit.contain,
-                                  ),
+                              child: SizedBox.expand(
+                                child: Stack(
+                                  children: [
+                                    for (final page in pages)
+                                      Positioned.fromRect(
+                                        key: ValueKey(page),
+                                        rect: rects[page]!,
+                                        child: ExternalRasterPage(
+                                          window: _window!,
+                                          page: page,
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             );
