@@ -97,6 +97,15 @@ class _Reader implements ExternalPageReader {
   }
 }
 
+class _LocalReader extends _Reader implements ExternalLocalPageReader {
+  _LocalReader(this.probe);
+
+  final Future<bool> Function(ExternalReaderRequest) probe;
+
+  @override
+  Future<bool> isLocallyAvailable(ExternalReaderRequest request) => probe(request);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() => Settings.init(cacheProvider: MemorySettingsCache()));
@@ -222,6 +231,67 @@ void main() {
       ),
       throwsStateError,
     );
+    expect(reader.requests, isEmpty);
+  });
+
+  test('local availability is opt-in and provider specific without opening', () async {
+    final probes = <String>[];
+    final reader = _LocalReader((request) async {
+      probes.add(request.catalogId);
+      return request.catalogId == '101';
+    });
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader)
+      ..register(readerId: 'legacy', provider: 'otzar', reader: _Reader())
+      ..register(readerId: 'other', provider: 'hebrewbooks', reader: reader);
+    expect(registry.localReaderIds('otzar'), ['local']);
+    expect(registry.localReaderIds('hebrewbooks'), ['other']);
+    expect(await registry.isLocallyAvailable('legacy', request(101)), isFalse);
+    expect(await registry.isLocallyAvailable('other', request(101)), isFalse);
+    expect(await registry.isLocallyAvailable('missing', request(101)), isFalse);
+    expect(await registry.isLocallyAvailable('local', request(101)), isTrue);
+    expect(await registry.isLocallyAvailable('local', request(102)), isFalse);
+    expect(probes, ['101', '102']);
+    expect(reader.requests, isEmpty);
+  });
+
+  test('availability from a revoked registration cannot publish', () async {
+    final pending = Completer<bool>();
+    final reader = _LocalReader((_) => pending.future);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader);
+    final result = registry.isLocallyAvailable('local', request(101));
+    registry.unregister(readerId: 'local', provider: 'otzar', reader: reader);
+    registry.register(readerId: 'local', provider: 'otzar', reader: reader);
+    pending.complete(true);
+    expect(await result, isFalse);
+    expect(await registry.isLocallyAvailable('local', request(101)), isTrue);
+    expect(reader.requests, isEmpty);
+  });
+
+  test('storage change invalidates pending availability without unregistering', () async {
+    final pending = Completer<bool>();
+    final reader = _LocalReader((_) => pending.future);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader);
+    addTearDown(registry.dispose);
+    var changes = 0;
+    registry.addListener(() => changes++);
+    final result = registry.isLocallyAvailable('local', request(101));
+    registry.localAvailabilityChanged(
+      readerId: 'local', provider: 'otzar', reader: reader,
+    );
+    pending.complete(true);
+    expect(await result, isFalse);
+    expect(changes, 1);
+    expect(await registry.isLocallyAvailable('local', request(101)), isTrue);
+  });
+
+  test('availability probe exception is not a successful open', () async {
+    final reader = _LocalReader((_) async => throw Exception('unavailable'));
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader);
+    expect(await registry.isLocallyAvailable('local', request(101)), isFalse);
     expect(reader.requests, isEmpty);
   });
 

@@ -1,5 +1,7 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
+
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/plugins/models/plugin_book_identity.dart';
 
@@ -69,6 +71,14 @@ abstract interface class ExternalPageReader {
   Future<ExternalPageDocument> open(ExternalReaderRequest request);
 }
 
+/// Optional capability for trusted host readers backed by local storage.
+/// Availability is a UI hint only, never a grant or a successful open.
+/// Implementations must check the current configuration and authorization,
+/// use bounded lookup, and revalidate independently in [ExternalPageReader.open].
+abstract interface class ExternalLocalPageReader implements ExternalPageReader {
+  Future<bool> isLocallyAvailable(ExternalReaderRequest request);
+}
+
 /// One document per session. Page numbers are 1-based. Returned images belong
 /// to the caller; the adapter must bound rasterization before allocating memory.
 abstract interface class ExternalPageDocument {
@@ -81,12 +91,13 @@ abstract interface class ExternalPageDocument {
 }
 
 /// Host-only registration. A restored tab does not install or authorize a reader.
-class ExternalPageReaderRegistry {
+class ExternalPageReaderRegistry extends ChangeNotifier {
   ExternalPageReaderRegistry();
 
   static final instance = ExternalPageReaderRegistry();
 
-  final _readers = <(String, String), ExternalPageReader>{};
+  final _readers =
+      <(String, String), ({ExternalPageReader reader, Object token})>{};
 
   void register({
     required String readerId,
@@ -101,7 +112,8 @@ class ExternalPageReaderRegistry {
     if (_readers.containsKey(key)) {
       throw StateError('Reader is already registered');
     }
-    _readers[key] = reader;
+    _readers[key] = (reader: reader, token: Object());
+    notifyListeners();
   }
 
   void unregister({
@@ -110,14 +122,56 @@ class ExternalPageReaderRegistry {
     required ExternalPageReader reader,
   }) {
     final key = (readerId, provider);
-    if (identical(_readers[key], reader)) _readers.remove(key);
+    if (identical(_readers[key]?.reader, reader)) {
+      _readers.remove(key);
+      notifyListeners();
+    }
+  }
+
+  /// Trusted host notification when selected storage or authorization changes.
+  /// Invalidate pending hints as well as notifying visible consumers.
+  void localAvailabilityChanged({
+    required String readerId,
+    required String provider,
+    required ExternalLocalPageReader reader,
+  }) {
+    final key = (readerId, provider);
+    if (!identical(_readers[key]?.reader, reader)) return;
+    _readers[key] = (reader: reader, token: Object());
+    notifyListeners();
+  }
+
+  /// Only enumerate registered local capabilities for the selected provider.
+  /// No paths, filesystem traversal, or plugin-defined input is accepted.
+  List<String> localReaderIds(String provider) => List<String>.unmodifiable([
+    for (final entry in _readers.entries)
+      if (entry.key.$2 == provider && entry.value.reader is ExternalLocalPageReader)
+        entry.key.$1,
+  ]);
+
+  /// Do not publish a result from a removed or replaced registration, even
+  /// when the very same reader instance has been registered again.
+  Future<bool> isLocallyAvailable(
+    String readerId,
+    ExternalReaderRequest request,
+  ) async {
+    final key = (readerId, request.provider);
+    final registration = _readers[key];
+    final reader = registration?.reader;
+    if (registration == null || reader is! ExternalLocalPageReader) return false;
+    try {
+      final available = await reader.isLocallyAvailable(request);
+      return available && identical(_readers[key]?.token, registration.token);
+    } on Exception {
+      return false;
+    }
   }
 
   ExternalPageSession? createSession(
     String readerId,
     ExternalReaderRequest request,
   ) {
-    final reader = _readers[(readerId, request.provider)];
+    final reader = _readers[(readerId, request.provider)]?.reader;
     if (reader == null) return null;
     return ExternalPageSession(reader, request);
   }

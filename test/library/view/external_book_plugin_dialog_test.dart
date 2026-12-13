@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -10,6 +11,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/core/windowing/app_window_keys.dart';
 import 'package:otzaria/library/view/otzar_book_dialog.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/plugins/services/context_menu_registry.dart';
 import 'package:otzaria/plugins/services/plugin_page_launcher.dart';
@@ -27,6 +30,19 @@ import '../../test_helpers/memory_cache_provider.dart';
 
 class _MockSettingsBloc extends MockBloc<SettingsEvent, SettingsState>
     implements SettingsBloc {}
+
+class _LocalReader implements ExternalLocalPageReader {
+  _LocalReader(this.probe);
+
+  final Future<bool> Function(ExternalReaderRequest) probe;
+
+  @override
+  Future<bool> isLocallyAvailable(ExternalReaderRequest request) => probe(request);
+
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) =>
+      throw StateError('Dialog must not open the document');
+}
 
 void main() {
   const pluginId = 'test.external-reader';
@@ -174,6 +190,95 @@ void main() {
       expect(find.text(label).hitTestable(), findsOneWidget);
     }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('native opening is independent of the legacy executable and rechecks availability', (tester) async {
+    final settings = _MockSettingsBloc();
+    whenListen(
+      settings,
+      const Stream<SettingsState>.empty(),
+      initialState: SettingsState.initial(),
+    );
+    final local = ExternalPageReaderRegistry();
+    final legacy = Completer<(bool, bool)>();
+    final opened = <ExternalReaderTab>[];
+    final ids = <String>[];
+    var available = true;
+    final reader = _LocalReader((request) async {
+      ids.add(request.catalogId);
+      return available;
+    });
+    local.register(readerId: 'local', provider: 'otzar', reader: reader);
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      local.dispose();
+      await settings.close();
+    });
+    final book = ExternalLibraryBook(
+      id: 123,
+      title: 'Example',
+      link: 'https://tablet.otzar.org/book/book.php?book=123',
+      externalLibraryId: 'oh:123',
+    );
+    await tester.pumpWidget(
+      BlocProvider<SettingsBloc>.value(
+        value: settings,
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => OtzarBookDialog(
+                    book: book,
+                    localAvailabilityForTesting: legacy.future,
+                    readerRegistryForTesting: local,
+                    openNativeTabForTesting: opened.add,
+                  ),
+                ),
+                child: const Text('Open dialog'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open dialog'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final action = find.text('פתח באוצריא מקומית');
+    expect(action, findsOneWidget);
+    expect(find.text('פתח באתר'), findsOneWidget);
+    expect(find.text('פתח מקומית'), findsNothing);
+    expect(ids, ['123']);
+
+    available = false;
+    await tester.tap(action);
+    await tester.pump();
+    expect(action, findsNothing);
+    expect(opened, isEmpty);
+
+    available = true;
+    local.localAvailabilityChanged(
+      readerId: 'local', provider: 'otzar', reader: reader,
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(action, findsOneWidget);
+    local.unregister(readerId: 'local', provider: 'otzar', reader: reader);
+    await tester.pump();
+    expect(action, findsNothing);
+    local.register(readerId: 'local', provider: 'otzar', reader: reader);
+    legacy.complete((false, false));
+    await tester.pumpAndSettle();
+    expect(action, findsOneWidget);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(opened.single.readerId, 'local');
+    expect(opened.single.request.catalogId, '123');
+    expect(opened.single.request.bookUid, 'ext:oh:123');
+    expect(opened.single.pageNumber, 1);
+    expect(find.byType(OtzarBookDialog), findsNothing);
   });
 
   testWidgets('external action is opt-in and opens the owning plugin', (

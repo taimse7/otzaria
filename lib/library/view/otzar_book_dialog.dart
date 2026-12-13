@@ -18,6 +18,12 @@ import 'package:otzaria/core/windowing/app_window_keys.dart';
 import 'package:otzaria/core/messages/library_messages.dart';
 import 'package:otzaria/core/messages/common_messages.dart';
 import 'package:otzaria/data/data_providers/external_catalog_mapper.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/history/bloc/history_bloc.dart';
+import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
+import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
+import 'package:otzaria/utils/navigation/book_open_coordinator.dart';
 import 'package:otzaria/library/services/hebrew_books_download_service.dart';
 import 'package:otzaria/plugins/models/plugin_book_identity.dart';
 import 'package:otzaria/plugins/models/plugin_context_menu_item.dart';
@@ -38,11 +44,19 @@ class OtzarBookDialog extends StatefulWidget {
     super.key,
     required this.book,
     this.localAvailabilityForTesting,
+    this.readerRegistryForTesting,
+    this.openNativeTabForTesting,
   });
 
   /// Allows deterministic dialog tests without probing the host's installation.
   @visibleForTesting
   final Future<(bool, bool)>? localAvailabilityForTesting;
+
+  @visibleForTesting
+  final ExternalPageReaderRegistry? readerRegistryForTesting;
+
+  @visibleForTesting
+  final void Function(ExternalReaderTab)? openNativeTabForTesting;
 
   @override
   State<OtzarBookDialog> createState() => _OtzarBookDialogState();
@@ -51,6 +65,13 @@ class OtzarBookDialog extends StatefulWidget {
 class _OtzarBookDialogState extends State<OtzarBookDialog> {
   /// (פתיחה מקומית אפשרית, הספר קיים מקומית) — נבדק פעם אחת, לא בכל בנייה.
   late final Future<(bool, bool)> _localAvailability;
+  ExternalReaderRequest? _nativeRequest;
+  List<String> _availableReaders = const [];
+  int _availabilityGeneration = 0;
+  bool _openingNative = false;
+
+  ExternalPageReaderRegistry get _readerRegistry =>
+      widget.readerRegistryForTesting ?? ExternalPageReaderRegistry.instance;
 
   ExternalLibraryBook get book => widget.book;
 
@@ -64,6 +85,8 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
   @override
   void initState() {
     super.initState();
+    _readerRegistry.addListener(_refreshNativeAvailability);
+    _refreshNativeAvailability();
     _localAvailability = widget.localAvailabilityForTesting ??
         (_isHebrewBook
             ? Future.value((false, false))
@@ -71,6 +94,73 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
                 OtzarUtils.canLaunchLocally(),
                 OtzarUtils.checkBookExistence(book.id!),
               ]).then((results) => (results[0], results[1])));
+  }
+
+  @override
+  void dispose() {
+    _availabilityGeneration++;
+    _readerRegistry.removeListener(_refreshNativeAvailability);
+    super.dispose();
+  }
+
+  void _refreshNativeAvailability() {
+    final generation = ++_availabilityGeneration;
+    ExternalReaderRequest? request;
+    try {
+      request = ExternalReaderRequest.fromBook(book);
+    } on FormatException {
+      // Catalog entries without a supported identity cannot use a native reader.
+    }
+    setState(() {
+      _nativeRequest = request;
+      _availableReaders = const [];
+      _openingNative = false;
+    });
+    if (request == null) return;
+    final target = request;
+    for (final readerId in _readerRegistry.localReaderIds(target.provider)) {
+      _readerRegistry.isLocallyAvailable(readerId, target).then((available) {
+        if (!mounted || generation != _availabilityGeneration || !available) {
+          return;
+        }
+        setState(() => _availableReaders = [..._availableReaders, readerId]);
+      });
+    }
+  }
+
+  Future<void> _openNative(String readerId) async {
+    final request = _nativeRequest;
+    if (request == null || _openingNative ||
+        !_availableReaders.contains(readerId)) {
+      return;
+    }
+    final generation = _availabilityGeneration;
+    final openForTesting = widget.openNativeTabForTesting;
+    final coordinator = openForTesting == null
+        ? BookOpenCoordinator(
+            tabsBloc: context.read<TabsBloc>(),
+            historyBloc: context.read<HistoryBloc>(),
+            navigationBloc: context.read<NavigationBloc>(),
+            fromLibrary: true,
+          )
+        : null;
+    setState(() => _openingNative = true);
+    final available = await _readerRegistry.isLocallyAvailable(readerId, request);
+    if (!mounted || generation != _availabilityGeneration) return;
+    setState(() {
+      _openingNative = false;
+      if (!available) {
+        _availableReaders = _availableReaders.where((id) => id != readerId).toList();
+      }
+    });
+    if (!available || ModalRoute.of(context)?.isCurrent != true) return;
+    final tab = ExternalReaderTab(readerId: readerId, request: request);
+    Navigator.of(context).pop();
+    if (openForTesting != null) {
+      openForTesting(tab);
+    } else {
+      coordinator!.openTab(tab, matchBookOnly: true);
+    }
   }
 
   @override
@@ -95,12 +185,20 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
             onPressed: () => Navigator.of(context).pop(),
             text: 'סגור',
           ),
-          if (!loading)
-            ..._buildActions(
-              context,
-              canLaunchLocally,
-              bookExists,
-              isOfflineMode,
+          ..._buildActions(
+            context,
+            canLaunchLocally,
+            bookExists,
+            isOfflineMode,
+          ),
+          for (final readerId in _availableReaders)
+            ActionButton.recommended(
+              key: ValueKey(('native-local-reader', readerId)),
+              icon: OtzariaIcons.book_24_regular,
+              text: _availableReaders.length == 1
+                  ? 'פתח באוצריא מקומית'
+                  : 'פתח באוצריא מקומית ($readerId)',
+              onPressed: _openingNative ? null : () => _openNative(readerId),
             ),
         ];
         // Four actions need more room. Keep the existing responsive wrapping
