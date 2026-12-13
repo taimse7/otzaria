@@ -127,12 +127,16 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
 
   void _requestSpread() {
     if (_spreadScheduled || !_active || !widget.tab.layoutMode.isBookView ||
-        !_ready) return;
+        !_ready) {
+      return;
+    }
     _spreadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _spreadScheduled = false;
       if (!mounted || !_active || !widget.tab.layoutMode.isBookView || !_ready ||
-          _viewportSize.isEmpty || !_viewportSize.isFinite) return;
+          _viewportSize.isEmpty || !_viewportSize.isFinite) {
+        return;
+      }
       final rects = _spreadRects();
       _clampSpreadPan();
       final ratio = _pixelRatio * _zoom;
@@ -151,11 +155,11 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     final x = matrix.entry(0, 3).clamp(
       math.min(0.0, _viewportSize.width - _spreadCanvas.width * _zoom),
       0.0,
-    );
+    ).toDouble();
     final y = matrix.entry(1, 3).clamp(
       math.min(0.0, _viewportSize.height - _spreadCanvas.height * _zoom),
       0.0,
-    );
+    ).toDouble();
     if (x != matrix.entry(0, 3) || y != matrix.entry(1, 3)) {
       _transform.value = matrix.clone()
         ..setEntry(0, 3, x)

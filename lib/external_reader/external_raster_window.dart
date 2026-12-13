@@ -66,7 +66,9 @@ class ExternalRasterWindow extends ChangeNotifier {
         MapEntry<int, int>? pending;
         for (final entry in _wanted.entries) {
           if ((_images[entry.key]?.edge ?? 0) >= entry.value ||
-              _failures[entry.key] == entry.value) continue;
+              _failures[entry.key] == entry.value) {
+            continue;
+          }
           pending ??= entry;
           if (!_images.containsKey(entry.key)) {
             pending = entry;
