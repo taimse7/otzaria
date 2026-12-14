@@ -22,3 +22,5 @@ CI run 49176276046 failed on curly_braces_in_flow_control_structures in external
 - In Windows CI, finish all analysis before any runtime tests or expensive native build. Keep the early independent locator analyzer and the full analyzer after generated prerequisites; run locator tests only once both analyses have succeeded. Keep all test coverage, fatal lint policy and Windows x64-only execution unchanged.
 
 References: https://dart.dev/tools/linter-rules/curly_braces_in_flow_control_structures and https://dart.dev/tools/linter-rules/prefer_collection_literals.
+
+CI #19 (49387161121) follow-up: `prefer_initializing_formals` flagged six redundant assignments in SelectedLocalBookReader's constructor. Review constructors and initializer lists explicitly, including private fields behind a public named-parameter API. Prefer initializing formals, or a named factory forwarding to a private positional initializing constructor where necessary to preserve the public API. Do not alter lint severity. Check each previously observed diagnostic against the final candidate; record the actual analyzer outcome separately from source review.

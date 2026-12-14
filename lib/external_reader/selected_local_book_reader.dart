@@ -31,19 +31,30 @@ typedef AuthorizedDocumentOpener = Future<ExternalPageDocument> Function(
 /// Composes the host storage UI with the existing bounded locator. No private
 /// format implementation, decoding, or JavaScript access lives here.
 final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
-  SelectedLocalBookReader({
+  factory SelectedLocalBookReader({
     required ExternalStoragePreferences preferences,
     required LocalBookAccessPolicy access,
     required AuthorizedDocumentOpener openAuthorized,
     required Future<void> Function() releaseDocuments,
     required void Function() onAvailabilityChanged,
     required int? Function(ExternalReaderRequest) catalogId,
-  }) : _preferences = preferences,
-       _access = access,
-       _openAuthorized = openAuthorized,
-       _releaseDocuments = releaseDocuments,
-       _onAvailabilityChanged = onAvailabilityChanged,
-       _catalogId = catalogId;
+  }) => SelectedLocalBookReader._(
+    preferences,
+    access,
+    openAuthorized,
+    releaseDocuments,
+    onAvailabilityChanged,
+    catalogId,
+  );
+
+  SelectedLocalBookReader._(
+    this._preferences,
+    this._access,
+    this._openAuthorized,
+    this._releaseDocuments,
+    this._onAvailabilityChanged,
+    this._catalogId,
+  );
 
   final ExternalStoragePreferences _preferences;
   final LocalBookAccessPolicy _access;
