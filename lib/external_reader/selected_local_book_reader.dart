@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/external_reader/external_storage_preferences.dart';
 import 'package:otzaria/external_reader/local_book_locator.dart';
+import 'package:otzaria/external_reader/local_volume_binding.dart';
+import 'package:path/path.dart' as p;
 
 /// Trusted host policy, not a plugin bridge. Implementations must check the
 /// active installation, read authorization and selected volume identity.
@@ -38,6 +40,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     required Future<void> Function() releaseDocuments,
     required void Function() onAvailabilityChanged,
     required int? Function(ExternalReaderRequest) catalogId,
+    LocalVolumeIdentitySource? volumeSource,
   }) => SelectedLocalBookReader._(
     preferences,
     access,
@@ -45,6 +48,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     releaseDocuments,
     onAvailabilityChanged,
     catalogId,
+    volumeSource,
   );
 
   SelectedLocalBookReader._(
@@ -54,6 +58,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     this._releaseDocuments,
     this._onAvailabilityChanged,
     this._catalogId,
+    this._volumeSource,
   );
 
   final ExternalStoragePreferences _preferences;
@@ -64,7 +69,9 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   final Future<void> Function() _releaseDocuments;
   final void Function() _onAvailabilityChanged;
   final int? Function(ExternalReaderRequest) _catalogId;
+  final LocalVolumeIdentitySource? _volumeSource;
   final _locator = LocalBookLocator();
+  LocalVolumeBinding? _binding;
 
   // Bound host policy work as well as the underlying filesystem probes.
   static const maxConcurrentAvailabilityChecks = 4;
@@ -93,6 +100,20 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   bool _active(int generation) =>
       _current(generation) && !_changing && !_released;
 
+  Future<bool> _volumeMatches(String directory) async {
+    final source = _volumeSource;
+    if (source == null) {
+      return true;
+    }
+    final binding = _binding;
+    return binding != null && await binding.matchesBooks(source, directory);
+  }
+
+  void _clearLocator() {
+    _binding = null;
+    _locator.clear();
+  }
+
   void _signalIdle() {
     if (_activeChecks == 0 && _activeOpens == 0) {
       _idle?.complete();
@@ -115,7 +136,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       return;
     }
     _generation++;
-    _locator.clear();
+    _clearLocator();
     _onAvailabilityChanged();
   }
 
@@ -125,7 +146,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _disposed = true;
     _generation++;
-    _locator.clear();
+    _clearLocator();
   }
 
   @override
@@ -147,7 +168,9 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       try {
         valid = await Directory(directory).exists() &&
             _active(generation) &&
-            await _access.isSelectionCurrent(directory);
+            await _access.isSelectionCurrent(directory) &&
+            _active(generation) &&
+            await _volumeMatches(directory);
       } on Exception {
         // A failed identity or accessibility check cannot publish ready.
       } finally {
@@ -184,7 +207,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _changing = true;
     final generation = ++_generation;
-    _locator.clear();
+    _clearLocator();
     var committed = false;
     try {
       await _drain();
@@ -200,14 +223,26 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       if (!await _access.confirmSelection(directory) || !_current(generation)) {
         return _unavailable;
       }
-      final saved = await _preferences.save((
-        path: absolutePath,
+      final preference = (path: absolutePath, isDriveRoot: isDriveRoot);
+      final source = _volumeSource;
+      final binding = source == null ? null : await LocalVolumeBinding.capture(
+        source: source,
+        selection: absolutePath,
+        books: directory,
         isDriveRoot: isDriveRoot,
-      ));
+      );
+      if (!_current(generation) || (source != null && binding == null)) {
+        return _unavailable;
+      }
+      final saved = binding == null
+          ? await _preferences.save(preference)
+          : await _preferences.saveBound(preference, binding);
       if (!saved || !_current(generation)) {
         return _unavailable;
       }
+      _binding = binding;
       if (!await _access.isSelectionCurrent(directory) ||
+          !_current(generation) || !await _volumeMatches(directory) ||
           !_current(generation)) {
         return _unavailable;
       }
@@ -219,7 +254,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       // A failed selection may have resolved a path before authorization.
       // Only the committed ready state may become visible to book probes.
       if (!committed || !_current(generation)) {
-        _locator.clear();
+        _clearLocator();
       }
       if (!_disposed) {
         _onAvailabilityChanged();
@@ -234,7 +269,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _changing = true;
     final generation = ++_generation;
-    _locator.clear();
+    _clearLocator();
     try {
       await _drain();
       if (!_current(generation)) {
@@ -259,7 +294,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _changing = true;
     final generation = ++_generation;
-    _locator.clear();
+    _clearLocator();
     _manualReleaseRequested = true;
     _released = false;
     try {
@@ -301,7 +336,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _changing = true;
     final generation = ++_generation;
-    _locator.clear();
+    _clearLocator();
     var committed = false;
     try {
       await _drain();
@@ -316,16 +351,35 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       if (saved == null) {
         return _unconfigured;
       }
-      final path = await _access.restoreSelection(saved);
-      if (path == null || !_current(generation)) {
+      final source = _volumeSource;
+      final bound = source == null ? null : await _preferences.loadBound();
+      if (!_current(generation) ||
+          (source != null && (bound == null || bound.preference != saved))) {
+        return _unavailable;
+      }
+      final resolved = source == null || bound == null
+          ? null : await bound.binding.resolve(source);
+      if (!_current(generation) || (source != null && resolved == null)) {
+        return _unavailable;
+      }
+      final effective = resolved == null ? saved
+          : (path: resolved.selection, isDriveRoot: saved.isDriveRoot);
+      // A verified volume does not grant access. The host must separately
+      // approve restoration at the current location.
+      final path = await _access.restoreSelection(effective);
+      if (path == null || !_current(generation) ||
+          (resolved != null && !p.equals(path, resolved.selection))) {
         return _unavailable;
       }
       final found = await _locator.select(path, isDriveRoot: saved.isDriveRoot);
       final directory = _locator.selectedDirectory;
-      if (!found || directory == null || !_current(generation)) {
+      if (!found || directory == null || !_current(generation) ||
+          (resolved != null && !p.equals(directory, resolved.books))) {
         return _unavailable;
       }
+      _binding = bound?.binding;
       if (!await _access.isSelectionCurrent(directory) ||
+          !_current(generation) || !await _volumeMatches(directory) ||
           !_current(generation)) {
         return _unavailable;
       }
@@ -335,7 +389,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     } finally {
       _changing = false;
       if (!committed || !_current(generation)) {
-        _locator.clear();
+        _clearLocator();
       }
       if (!_disposed) {
         _onAvailabilityChanged();
@@ -356,7 +410,8 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _activeChecks++;
     try {
-      if (!await _access.canRead(directory, request) || !_active(generation)) {
+      if (!await _access.canRead(directory, request) || !_active(generation) ||
+        !await _volumeMatches(directory) || !_active(generation)) {
         return false;
       }
       final result = await _locator.presence(id);
@@ -395,14 +450,16 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     String directory,
     int generation,
   ) async {
-    if (!await _access.canRead(directory, request) || !_active(generation)) {
+    if (!await _access.canRead(directory, request) || !_active(generation) ||
+        !await _volumeMatches(directory) || !_active(generation)) {
       throw StateError('Local book access denied');
     }
     final path = await _locator.resolveForOpen(id);
     if (path == null || !_active(generation)) {
       throw StateError('Local book unavailable');
     }
-    if (!await _access.canRead(directory, request) || !_active(generation)) {
+    if (!await _access.canRead(directory, request) || !_active(generation) ||
+        !await _volumeMatches(directory) || !_active(generation)) {
       throw StateError('Local book access denied');
     }
     final document = await _openAuthorized(request, path);
@@ -411,7 +468,8 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       throw StateError('Local selection changed during open');
     }
     try {
-      if (await _access.canRead(directory, request) && _active(generation)) {
+      if (await _access.canRead(directory, request) && _active(generation) &&
+          await _volumeMatches(directory) && _active(generation)) {
         return document;
       }
     } catch (_) {

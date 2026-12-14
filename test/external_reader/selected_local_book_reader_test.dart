@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/external_reader/external_storage_preferences.dart';
+import 'package:otzaria/external_reader/local_volume_binding.dart';
 import 'package:otzaria/external_reader/selected_local_book_reader.dart';
 import 'package:otzaria/plugins/repository/plugin_registry_repository.dart';
 import 'package:path/path.dart' as p;
@@ -38,6 +39,27 @@ class _Repository extends Mock implements PluginRegistryRepository {
   Future<void> removeKV(String pluginId, String namespace, String key) async {
     saved = null;
   }
+}
+
+class _Volumes implements LocalVolumeIdentitySource {
+  final mounts = <LocalVolumeMount>[];
+
+  @override
+  Future<LocalVolumeMount?> identify(String directory) async {
+    for (final mount in mounts) {
+      if (p.equals(mount.root, directory) ||
+          p.isWithin(mount.root, directory)) {
+        return mount;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<List<LocalVolumeMount>> mountsFor(String identity) async => [
+    for (final mount in mounts)
+      if (mount.identity == identity) mount,
+  ];
 }
 
 class _Policy implements LocalBookAccessPolicy {
@@ -111,7 +133,8 @@ void main() {
   Completer<void>? openGate;
   Completer<void>? twoOpened;
 
-  SelectedLocalBookReader makeReader() => SelectedLocalBookReader(
+  SelectedLocalBookReader makeReader({LocalVolumeIdentitySource? volumeSource}) => SelectedLocalBookReader(
+    volumeSource: volumeSource,
     preferences: ExternalStoragePreferences(
       repository, pluginId: 'test.reader', provider: 'otzar',
     ),
@@ -322,6 +345,57 @@ void main() {
     final next = await reader.open(request(123));
     await next.close();
     expect(opened, hasLength(3));
+  });
+
+  test('bound reader persists and restores moved volume with independent approval', () async {
+    final original = await root.resolveSymbolicLinks();
+    final volumes = _Volumes()..mounts.add((identity: 'volume-A', root: original));
+    reader.dispose();
+    reader = makeReader(volumeSource: volumes);
+    expect((await reader.selectStorage(original, isDriveRoot: true)).status,
+        ExternalStorageStatus.ready);
+    final store = ExternalStoragePreferences(
+      repository, pluginId: 'test.reader', provider: 'otzar',
+    );
+    expect((await store.loadBound())?.binding.identity, 'volume-A');
+    expect(await reader.isLocallyAvailable(request(123)), isTrue);
+    await reader.releaseStorage();
+    final moved = await Directory(p.join(original, 'moved')).create();
+    final movedBooks = await Directory(p.join(moved.path, 'books')).create();
+    await File(p.join(movedBooks.path, '123.book')).writeAsString('synthetic');
+    volumes.mounts
+      ..clear()
+      ..add((identity: 'volume-A', root: moved.path));
+    reader.dispose();
+    reader = makeReader(volumeSource: volumes);
+    policy.restorePath = moved.path;
+    policy.allowed = false;
+    expect((await reader.restoreStorageIfNeeded()).status,
+        ExternalStorageStatus.unavailable);
+    policy.allowed = true;
+    expect((await reader.restoreStorageIfNeeded()).status,
+        ExternalStorageStatus.ready);
+    final document = await reader.open(request(123));
+    expect(opened.single, await File(p.join(movedBooks.path, '123.book')).resolveSymbolicLinks());
+    await document.close();
+    volumes.mounts
+      ..clear()
+      ..add((identity: 'volume-B', root: moved.path));
+    await expectLater(reader.open(request(123)), throwsStateError);
+    expect(opened, hasLength(1));
+  });
+
+  test('bound reader refuses automatic restoration of legacy path', () async {
+    await reader.selectStorage(root.path, isDriveRoot: true);
+    reader.dispose();
+    final original = await root.resolveSymbolicLinks();
+    final volumes = _Volumes()..mounts.add((identity: 'volume-A', root: original));
+    reader = makeReader(volumeSource: volumes);
+    policy.restorePath = original;
+    expect((await reader.restoreStorageIfNeeded()).status,
+        ExternalStorageStatus.unavailable);
+    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    expect(opened, isEmpty);
   });
 
   test('startup restores approved saved volume without another picker', () async {

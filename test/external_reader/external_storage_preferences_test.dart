@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:otzaria/external_reader/external_storage_preferences.dart';
+import 'package:otzaria/external_reader/local_volume_binding.dart';
 import 'package:otzaria/plugins/repository/plugin_registry_repository.dart';
 import 'package:path/path.dart' as p;
 
@@ -53,6 +54,31 @@ void main() {
     expect(await provider.load(), isNull);
     await restored.clear();
     expect(await store.load(), isNull);
+  });
+
+  test('bound preference is atomic and legacy path is not a binding', () async {
+    final preference = (path: path, isDriveRoot: true);
+    final binding = LocalVolumeBinding.fromJson({
+      'version': 1,
+      'identity': 'volume-A',
+      'relativeSelection': '.',
+      'relativeBooks': 'books',
+      'isDriveRoot': true,
+    })!;
+    expect(await store.save(preference), isTrue);
+    expect(await store.loadBound(), isNull);
+    expect(await store.saveBound(preference, binding), isTrue);
+    expect(repo.values, hasLength(1));
+    final restored = await store.loadBound();
+    expect(restored?.preference, preference);
+    expect(restored?.binding.toJson(), binding.toJson());
+    expect(await store.load(), preference);
+    expect(await store.saveBound((path: path, isDriveRoot: false), binding), isFalse);
+    repo.enabled = false;
+    expect(await store.loadBound(), isNull);
+    repo.enabled = true;
+    await store.clear();
+    expect(await store.loadBound(), isNull);
   });
 
   test('relative and malformed values are rejected, disabled plugin cannot restore or save', () async {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:otzaria/external_reader/local_volume_binding.dart';
 import 'package:otzaria/plugins/repository/plugin_registry_repository.dart';
 import 'package:path/path.dart' as p;
 
@@ -60,6 +61,51 @@ final class ExternalStoragePreferences {
       'isDriveRoot': preference.isDriveRoot,
     }));
     return true;
+  }
+
+  /// Persist the preference and its verified volume binding together.
+  /// The caller still owns authorization and serialization of mutations.
+  Future<bool> saveBound(
+    ExternalStoragePreference preference,
+    LocalVolumeBinding binding,
+  ) async {
+    if (!_valid(preference.path) ||
+        preference.isDriveRoot != binding.isDriveRoot ||
+        !await _repository.getIsEnabled(pluginId)) {
+      return false;
+    }
+    await _repository.setKV(pluginId, _namespace, _key, jsonEncode({
+      'path': preference.path,
+      'isDriveRoot': preference.isDriveRoot,
+      'volumeBinding': binding.toJson(),
+    }));
+    return true;
+  }
+
+  Future<({ExternalStoragePreference preference, LocalVolumeBinding binding})?>
+  loadBound() async {
+    if (!await _repository.getIsEnabled(pluginId)) {
+      return null;
+    }
+    final raw = await _repository.getKV(pluginId, _namespace, _key);
+    if (raw == null || !await _repository.getIsEnabled(pluginId)) {
+      return null;
+    }
+    try {
+      if (jsonDecode(raw) case {
+        'path': final String path,
+        'isDriveRoot': final bool rootMode,
+        'volumeBinding': final Object? rawBinding,
+      }) {
+        final binding = LocalVolumeBinding.fromJson(rawBinding);
+        if (_valid(path) && binding != null && binding.isDriveRoot == rootMode) {
+          return (preference: (path: path, isDriveRoot: rootMode), binding: binding);
+        }
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
   }
 
   Future<void> clear() => _repository.removeKV(pluginId, _namespace, _key);
