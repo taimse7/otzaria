@@ -43,7 +43,9 @@ final class WindowsLocalVolumeIdentitySource implements LocalVolumeIdentitySourc
         serial.toString() != parts[2]) {
       return const [];
     }
-    final guid = parts[1];
+    // The persisted identity is case-normalized for equality. The native
+    // mount manager expects the literal Volume prefix, not VOLUME.
+    final guid = parts[1].replaceFirst('VOLUME', 'Volume');
     try {
       return await Isolate.run(() => _mounts(guid, identity));
     } on Exception {

@@ -136,13 +136,21 @@ void main() {
     final directory = await temp.resolveSymbolicLinks();
     final windows = WindowsLocalVolumeIdentitySource();
     final mount = await windows.identify(directory);
-    expect(mount, isNotNull);
+    expect(mount, isNotNull, reason: 'Identify existing directory');
+    final identified = mount!;
+    final mounts = await windows.mountsFor(identified.identity);
+    expect(mounts, isNotEmpty, reason: 'Native lookup of persisted volume GUID');
+    expect(
+      mounts.any((candidate) => p.equals(candidate.root, identified.root)),
+      isTrue,
+      reason: 'Native lookup must include the identified mount root',
+    );
     final selected = await LocalVolumeBinding.capture(
       source: windows, selection: directory, books: directory, isDriveRoot: false,
     );
     expect(selected, isNotNull);
     final resolved = await selected!.resolve(windows);
-    expect(resolved, isNotNull);
+    expect(resolved, isNotNull, reason: 'Resolve binding against mounted volume');
     expect(p.equals(resolved!.books, directory), isTrue);
   }, skip: !Platform.isWindows);
 }
