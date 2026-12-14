@@ -11,3 +11,14 @@ Before publishing a change:
 A source review is not an analyzer run or runtime test. Run the smallest independent checks before expensive generation/build steps, in one Windows x64 workflow. Preserve macOS compatibility; do not schedule macOS or Linux CI. Do not move to the next integration milestone until the preceding validation is green.
 
 Local storage lookup is a presence hint only, not a permission or document validity check. Existing catalog metadata remains the sole catalog; no full-library scan, no new catalog, and no private reader implementation in this repository.
+
+## Mandatory pre-push lint review (CI #17 follow-up)
+
+CI run 49176276046 failed on curly_braces_in_flow_control_structures in external_storage_preferences.dart, after the independent locator tests had already run. The issue was a multiline if condition with an unbraced return. The previous gate was too generic; a source review alone did not catch it.
+
+- Review every changed Dart file, including new test files, against the pinned inherited Flutter lint configuration. Use braces for all newly written statement-level control-flow bodies (including one-line guards); do not confuse collection if/for elements with statements. Prefer collection literals when the concrete collection type is not required. Review imports, asynchronous BuildContext use, nullability and unused declarations explicitly.
+- If the pinned Flutter SDK is available before push, run the exact targeted analyzer on the final changed files and inspect any formatter/fix suggestions without blindly applying them to unrelated code. Record the command and outcome. If unavailable, explicitly record that analysis remains unverified; do not describe manual review or string assertions as a passed analyzer.
+- Review the final candidate diff after the last modification, not an earlier draft. Verify all changed source/test files are covered by the workflow's analyzer and test steps. Check the two previously failed lint rules directly, not just the existence of analysis_options.yaml.
+- In Windows CI, finish all analysis before any runtime tests or expensive native build. Keep the early independent locator analyzer and the full analyzer after generated prerequisites; run locator tests only once both analyses have succeeded. Keep all test coverage, fatal lint policy and Windows x64-only execution unchanged.
+
+References: https://dart.dev/tools/linter-rules/curly_braces_in_flow_control_structures and https://dart.dev/tools/linter-rules/prefer_collection_literals.

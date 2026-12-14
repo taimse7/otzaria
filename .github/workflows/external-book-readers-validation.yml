@@ -47,12 +47,10 @@ jobs:
       - name: Resolve pinned dependencies
         run: flutter pub get --enforce-lockfile
       # This isolated module has no generated SDK prerequisites.
-      - name: Preflight local storage locator
+      - name: Preflight local storage locator analysis
         shell: pwsh
         run: |
           flutter analyze lib/external_reader/local_book_locator.dart test/external_reader/local_book_locator_test.dart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub test/external_reader/local_book_locator_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate existing SDK prerequisites
         shell: bash
@@ -100,6 +98,8 @@ jobs:
           test/plugins/services/plugin_installer_service_test.dart
           test/plugins/services/plugin_startup_contributions_service_test.dart
           test/plugins/services/plugin_page_launcher_new_instance_test.dart
+      - name: Test local storage locator after all analysis passes
+        run: flutter test --no-pub test/external_reader/local_book_locator_test.dart
       - name: Verify actual demo JavaScript with isolated page contexts
         run: node --test test/fixtures/external_book_demo_test.cjs
       - name: Run focused SDK, installation, event routing and visual tests
