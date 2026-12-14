@@ -48,6 +48,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   bool _releaseUpdateScheduled = false;
   ExternalRasterWindow? _window;
   List<ui.Size>? _sizes;
+  Map<int, ui.Size>? _pendingSizes;
   int? get _pageCount => _sizes?.length;
   bool _busy = true;
   bool _active = false;
@@ -122,6 +123,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
       final window = _window;
       setState(() {
         _session = null;
+        _pendingSizes = null;
         _window = null;
         _sizes = null;
         _busy = false;
@@ -157,14 +159,18 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
       return;
     }
     _session = session;
+    _pendingSizes = null;
     try {
-      final sizes = await session.pageSizes();
+      final sizes = await session.initialPageSizes();
       if (!mounted || !identical(_session, session) || session.isClosed) {
         return;
       }
       setState(() {
         _sizes = sizes;
-        _window = ExternalRasterWindow(session);
+        _window = ExternalRasterWindow(
+          session,
+          onPageMeasured: (page, size) => _pageMeasured(session, page, size),
+        );
         final tab = widget.tab;
         final page = tab.pageNumber.clamp(1, sizes.length);
         final anchor = tab.scrollAnchor;
@@ -192,6 +198,43 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
         _error = 'לא ניתן לפתוח את הספר';
       });
     }
+  }
+
+  void _pageMeasured(ExternalPageSession session, int page, ui.Size size) {
+    final sizes = _sizes;
+    if (!mounted || !identical(_session, session) || session.isClosed ||
+        sizes == null || page < 1 || page > sizes.length ||
+        sizes[page - 1] == size) {
+      return;
+    }
+    final pending = _pendingSizes;
+    if (pending != null) {
+      pending[page] = size;
+      return;
+    }
+    final batch = <int, ui.Size>{page: size};
+    _pendingSizes = batch;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // A callback belonging to an old session must not clear a new batch.
+      if (!identical(_pendingSizes, batch)) {
+        return;
+      }
+      _pendingSizes = null;
+      if (!mounted || !identical(_session, session) || session.isClosed) {
+        return;
+      }
+      final current = _sizes;
+      if (current == null) {
+        return;
+      }
+      final updated = List<ui.Size>.of(current);
+      for (final entry in batch.entries) {
+        updated[entry.key - 1] = entry.value;
+      }
+      setState(() => _sizes = List<ui.Size>.unmodifiable(updated));
+      _requestSpread();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Map<int, Rect> _spreadRects() => externalSpreadRects(

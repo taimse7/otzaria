@@ -99,9 +99,18 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       _anchor = null;
     }
     if (widget.sizes != oldWidget.sizes) {
+      // Geometry refinements for the same document preserve the viewport
+      // anchor. An explicit navigation request still takes precedence.
+      if (widget.sizes.length == oldWidget.sizes.length) {
+        if (_jumpTo == null && _anchor == null && layout != null &&
+            _vertical.hasClients && _vertical.position.hasContentDimensions) {
+          _anchor = layout.anchorAt(_vertical.offset);
+        }
+      } else {
+        _anchor = null;
+        _jumpTo = widget.page;
+      }
       _layout = null;
-      _anchor = null;
-      _jumpTo = widget.page;
     }
     _scheduleSync();
   }

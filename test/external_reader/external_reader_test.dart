@@ -106,6 +106,37 @@ class _Reader implements ExternalPageReader {
   }
 }
 
+class _LazyDocument extends _Document implements ExternalLazyPageDocument {
+  _LazyDocument({required super.count, required super.size});
+
+  Completer<ui.Size>? pendingMeasure;
+  final measured = <int>[];
+
+  @override
+  ui.Size get estimatedPageSize => const ui.Size(600, 800);
+
+  @override
+  ui.Size pageSize(int pageNumber) =>
+      throw StateError('Lazy document cannot read all page metrics synchronously');
+
+  @override
+  Future<ui.Size> measurePage(int pageNumber) async {
+    measured.add(pageNumber);
+    final gate = pendingMeasure;
+    return gate == null ? size : await gate.future;
+  }
+}
+
+class _LazyReader implements ExternalPageReader {
+  _LazyReader(this.document);
+
+  final _LazyDocument document;
+
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) async =>
+      document;
+}
+
 class _LocalReader extends _Reader implements ExternalLocalPageReader {
   _LocalReader(this.probe);
 
@@ -763,6 +794,85 @@ void main() {
     await tester.pump();
     expect(reader.documents.single.closes, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  test('lazy geometry reads only demanded pages and caches exact dimensions', () async {
+    final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
+    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    final sizes = await session.initialPageSizes();
+    expect(sizes.length, 1000);
+    expect(sizes[730], const ui.Size(600, 800));
+    expect(doc.measured, isEmpty);
+    await expectLater(session.pageSizes(), throwsStateError);
+    final actual = <int, ui.Size>{};
+    for (final edge in [512, 1024]) {
+      final image = await session.renderPage(
+        731, maxEdge: edge,
+        onPageMeasured: (page, size) => actual[page] = size,
+      );
+      image.dispose();
+    }
+    expect(doc.measured, [731]);
+    expect(doc.renders, [731, 731]);
+    expect(actual, {731: const ui.Size(800, 600)});
+    await session.close();
+    expect(doc.closes, 1);
+  });
+
+  test('closing during lazy geometry waits and prevents stale rendering', () async {
+    final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
+    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    await session.initialPageSizes();
+    final gate = Completer<ui.Size>();
+    doc.pendingMeasure = gate;
+    final work = session.renderPage(731);
+    final rejected = expectLater(work, throwsStateError);
+    // Let the render operation enter the asynchronous geometry request.
+    await Future<void>.delayed(Duration.zero);
+    expect(doc.measured, [731]);
+    final closing = session.close();
+    expect(doc.closes, 0);
+    gate.complete(const ui.Size(800, 600));
+    await rejected;
+    await closing;
+    expect(doc.renders, isEmpty);
+    expect(doc.closes, 1);
+  });
+
+  test('invalid lazy geometry cannot reach rasterization', () async {
+    final doc = _LazyDocument(count: 10, size: ui.Size.zero);
+    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    await session.initialPageSizes();
+    await expectLater(session.renderPage(1), throwsFormatException);
+    expect(doc.renders, isEmpty);
+    await session.close();
+    expect(doc.closes, 1);
+  });
+
+  testWidgets('large lazy reader opens at saved page without scanning dimensions', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'lazy', provider: 'otzar', reader: _LazyReader(doc));
+    final tab = ExternalReaderTab(
+      readerId: 'lazy', request: request(101), pageNumber: 731,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: ExternalReaderScreen(tab: tab, registry: registry),
+    ));
+    await tester.pumpAndSettle();
+    expect(doc.measured, contains(731));
+    expect(doc.measured.length, lessThan(10));
+    expect(doc.renders.length, lessThan(10));
+    expect(tab.pageNumber, 731);
+    expect(find.byType(RawImage), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(doc.closes, 1);
+    expect(tester.takeException(), isNull);
+    registry.dispose();
   });
 
   test('metadata validation rejects invalid dimensions without rendering', () async {

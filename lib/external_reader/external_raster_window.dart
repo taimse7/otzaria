@@ -18,7 +18,9 @@ int externalRasterEdge(ui.Size logicalSize, double devicePixelRatio) {
 /// three retained rasters. Upgrades replace a lower-resolution image only
 /// after the new one arrives. Stale work cannot publish to an evicted page.
 class ExternalRasterWindow extends ChangeNotifier {
-  ExternalRasterWindow(this._session);
+  ExternalRasterWindow(this._session, {this.onPageMeasured});
+
+  final void Function(int page, ui.Size size)? onPageMeasured;
 
   static const int maxPages = 3;
   static const int rasterEdge = ExternalPageSession.maxRasterEdge;
@@ -79,7 +81,15 @@ class ExternalRasterWindow extends ChangeNotifier {
         final page = pending.key;
         final edge = pending.value;
         try {
-          final image = await _session.renderPage(page, maxEdge: edge);
+          final image = await _session.renderPage(
+            page,
+            maxEdge: edge,
+            onPageMeasured: (measuredPage, size) {
+              if (!_closed && _wanted.containsKey(measuredPage)) {
+                onPageMeasured?.call(measuredPage, size);
+              }
+            },
+          );
           if (_closed || !_wanted.containsKey(page)) {
             image.dispose();
           } else {

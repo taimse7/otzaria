@@ -123,6 +123,13 @@ abstract interface class ExternalPageDocument {
   Future<void> close();
 }
 
+/// Optional geometry capability for native documents whose exact dimensions
+/// require reading an individual page. The estimate is for layout only.
+abstract interface class ExternalLazyPageDocument implements ExternalPageDocument {
+  ui.Size get estimatedPageSize;
+  Future<ui.Size> measurePage(int pageNumber);
+}
+
 /// Host-only registration. A restored tab does not install or authorize a reader.
 class ExternalPageReaderRegistry extends ChangeNotifier {
   ExternalPageReaderRegistry();
@@ -305,6 +312,7 @@ class ExternalPageSession {
   Future<ExternalPageDocument>? _opening;
   Future<ui.Image>? _rendering;
   Future<void>? _closing;
+  final _measured = <int, ui.Size>{};
   bool _closed = false;
   bool get isClosed => _closed;
 
@@ -327,9 +335,30 @@ class ExternalPageSession {
     return document.pageCount;
   }
 
+  /// Lazy sources supply an initial layout without reading every page.
+  /// Existing eager sources preserve the exact original behavior.
+  Future<List<ui.Size>> initialPageSizes() async {
+    final document = await _open();
+    if (_closed) {
+      throw StateError('Reader session is closed');
+    }
+    if (document is! ExternalLazyPageDocument) {
+      return pageSizes();
+    }
+    final count = document.pageCount;
+    final estimate = document.estimatedPageSize;
+    if (count < 1 || count > 100000 || !validExternalPageSize(estimate)) {
+      throw const FormatException('Invalid external page layout estimate');
+    }
+    return List<ui.Size>.unmodifiable(List<ui.Size>.filled(count, estimate));
+  }
+
   Future<List<ui.Size>> pageSizes() async {
     final document = await _open();
     if (_closed) throw StateError('Reader session is closed');
+    if (document is ExternalLazyPageDocument) {
+      throw StateError('Lazy document requires viewport geometry');
+    }
     final count = document.pageCount;
     if (count < 1 || count > 100000) {
       throw const FormatException('Unsupported external page count');
@@ -348,13 +377,14 @@ class ExternalPageSession {
   Future<ui.Image> renderPage(
     int pageNumber, {
     int maxEdge = maxRasterEdge,
+    void Function(int page, ui.Size size)? onPageMeasured,
   }) async {
     if (_closed) throw StateError('Reader session is closed');
     if (_rendering != null) throw StateError('Render already in flight');
     if (pageNumber < 1 || maxEdge < 1 || maxEdge > maxRasterEdge) {
       throw ArgumentError('Invalid page or raster bound');
     }
-    final work = _render(pageNumber, maxEdge);
+    final work = _render(pageNumber, maxEdge, onPageMeasured);
     _rendering = work;
     try {
       return await work;
@@ -363,11 +393,29 @@ class ExternalPageSession {
     }
   }
 
-  Future<ui.Image> _render(int pageNumber, int maxEdge) async {
+  Future<ui.Image> _render(
+    int pageNumber,
+    int maxEdge,
+    void Function(int page, ui.Size size)? onPageMeasured,
+  ) async {
     final document = await _open();
     if (_closed) throw StateError('Reader session is closed');
     if (pageNumber > document.pageCount) {
       throw RangeError.range(pageNumber, 1, document.pageCount);
+    }
+    if (document is ExternalLazyPageDocument) {
+      final size = _measured[pageNumber] ?? await document.measurePage(pageNumber);
+      if (_closed) {
+        throw StateError('Reader session is closed');
+      }
+      if (!validExternalPageSize(size)) {
+        throw const FormatException('Invalid external page dimensions');
+      }
+      _measured[pageNumber] = size;
+      onPageMeasured?.call(pageNumber, size);
+      if (_closed) {
+        throw StateError('Reader session is closed');
+      }
     }
     final image = await document.renderPage(pageNumber, maxEdge: maxEdge);
     if (_closed || image.width > maxEdge || image.height > maxEdge) {
@@ -379,6 +427,7 @@ class ExternalPageSession {
 
   Future<void> close() {
     _closed = true;
+    _measured.clear();
     return _closing ??= _close().then<void>((_) {
       _onClosed?.call(this);
     });
