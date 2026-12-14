@@ -52,7 +52,9 @@ final class ExternalStoragePreferences {
   /// serializes mutations; this store does not activate or authorize a path.
   Future<bool> save(ExternalStoragePreference preference) async {
     if (!_valid(preference.path) ||
-        !await _repository.getIsEnabled(pluginId)) return false;
+        !await _repository.getIsEnabled(pluginId)) {
+      return false;
+    }
     await _repository.setKV(pluginId, _namespace, _key, jsonEncode({
       'path': preference.path,
       'isDriveRoot': preference.isDriveRoot,
