@@ -84,6 +84,9 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   bool _released = false;
   bool _manualReleaseRequested = false;
   Completer<void>? _idle;
+  Completer<void>? _transition;
+  Future<void>? _shutdown;
+  Future<void>? _suspension;
 
   static const ExternalStorageState _unconfigured = (
     status: ExternalStorageStatus.unconfigured,
@@ -98,7 +101,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       !_disposed && generation == _generation;
 
   bool _active(int generation) =>
-      _current(generation) && !_changing && !_released;
+      _current(generation) && !_changing && !_released && _suspension == null;
 
   Future<bool> _volumeMatches(String directory) async {
     final source = _volumeSource;
@@ -119,6 +122,77 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       _idle?.complete();
       _idle = null;
     }
+  }
+
+  void _beginTransition() {
+    _changing = true;
+    _transition = Completer<void>();
+  }
+
+  void _endTransition() {
+    _changing = false;
+    final transition = _transition;
+    _transition = null;
+    transition?.complete();
+  }
+
+  /// Permanently stop this reader. Unlike dispose(), this is a resource
+  /// boundary: wait for an in-flight selection/restore and all owned work.
+  /// A failure must propagate to the host; never claim a successful drain.
+  Future<void> shutdown() {
+    dispose();
+    return _shutdown ??= _finishShutdown();
+  }
+
+  /// Invalidate synchronously on confirmed removal, then drain. Preserve
+  /// the saved preference and manual release suspension.
+  Future<void> suspendStorage() {
+    if (_disposed) {
+      return _shutdown ?? Future<void>.value();
+    }
+    final existing = _suspension;
+    if (existing != null) {
+      return existing;
+    }
+    final completion = Completer<void>();
+    _suspension = completion.future;
+    invalidate();
+    unawaited(_finishSuspension(completion));
+    return completion.future;
+  }
+
+  Future<void> _finishSuspension(Completer<void> completion) async {
+    try {
+      final transition = _transition;
+      if (transition != null) {
+        await transition.future;
+      }
+      await _drain();
+      completion.complete();
+    } catch (error, stack) {
+      completion.completeError(error, stack);
+    } finally {
+      _suspension = null;
+      if (!_disposed) {
+        _onAvailabilityChanged();
+      }
+    }
+  }
+
+  Future<void> _finishShutdown() async {
+    final suspension = _suspension;
+    if (suspension != null) {
+      try {
+        await suspension;
+      } catch (_) {
+        // Retry the full drain below; a remaining close failure propagates.
+      }
+    }
+    final transition = _transition;
+    if (transition != null) {
+      await transition.future;
+    }
+    await _drain();
   }
 
   Future<void> _drain() async {
@@ -151,7 +225,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
 
   @override
   Future<ExternalStorageState> storageState() async {
-    if (_disposed || _changing) {
+    if (_disposed || _changing || _suspension != null) {
       return _unavailable;
     }
     if (_released) {
@@ -202,10 +276,10 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     String absolutePath, {
     required bool isDriveRoot,
   }) async {
-    if (_disposed || _changing) {
+    if (_disposed || _changing || _suspension != null) {
       return _unavailable;
     }
-    _changing = true;
+    _beginTransition();
     final generation = ++_generation;
     _clearLocator();
     var committed = false;
@@ -250,7 +324,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       _manualReleaseRequested = false;
       return (status: ExternalStorageStatus.ready, label: directory);
     } finally {
-      _changing = false;
+      _endTransition();
       // A failed selection may have resolved a path before authorization.
       // Only the committed ready state may become visible to book probes.
       if (!committed || !_current(generation)) {
@@ -264,10 +338,10 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
 
   @override
   Future<ExternalStorageState> clearStorage() async {
-    if (_disposed || _changing) {
+    if (_disposed || _changing || _suspension != null) {
       return _unavailable;
     }
-    _changing = true;
+    _beginTransition();
     final generation = ++_generation;
     _clearLocator();
     try {
@@ -280,7 +354,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       _manualReleaseRequested = false;
       return _current(generation) ? _unconfigured : _unavailable;
     } finally {
-      _changing = false;
+      _endTransition();
       if (!_disposed) {
         _onAvailabilityChanged();
       }
@@ -289,10 +363,10 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
 
   @override
   Future<ExternalStorageState> releaseStorage() async {
-    if (_disposed || _changing) {
+    if (_disposed || _changing || _suspension != null) {
       return _unavailable;
     }
-    _changing = true;
+    _beginTransition();
     final generation = ++_generation;
     _clearLocator();
     _manualReleaseRequested = true;
@@ -305,7 +379,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       _released = true;
       return (status: ExternalStorageStatus.released, label: null);
     } finally {
-      _changing = false;
+      _endTransition();
       if (!_disposed) {
         _onAvailabilityChanged();
       }
@@ -316,7 +390,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   /// reopen storage after explicit release (even if release failed), and do
   /// not tear down live documents on duplicate connection notifications.
   Future<ExternalStorageState> restoreStorageIfNeeded() async {
-    if (_disposed || _changing || _manualReleaseRequested) {
+    if (_disposed || _changing || _suspension != null || _manualReleaseRequested) {
       return _released
           ? (status: ExternalStorageStatus.released, label: null)
           : _unavailable;
@@ -331,10 +405,10 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   Future<ExternalStorageState> resumeStorage() => _resumeStorage();
 
   Future<ExternalStorageState> _resumeStorage() async {
-    if (_disposed || _changing) {
+    if (_disposed || _changing || _suspension != null) {
       return _unavailable;
     }
-    _changing = true;
+    _beginTransition();
     final generation = ++_generation;
     _clearLocator();
     var committed = false;
@@ -387,7 +461,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       _manualReleaseRequested = false;
       return (status: ExternalStorageStatus.ready, label: directory);
     } finally {
-      _changing = false;
+      _endTransition();
       if (!committed || !_current(generation)) {
         _clearLocator();
       }

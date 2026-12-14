@@ -143,6 +143,7 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
   // including sessions whose tabs have been removed but close is still pending.
   final _sessions = <(String, String), Set<ExternalPageSession>>{};
   final _releases = <(String, String), Future<void>>{};
+  final _retirements = <(String, String), Future<void>>{};
 
   void register({
     required String readerId,
@@ -154,8 +155,10 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
       throw ArgumentError('Invalid reader registration');
     }
     final key = (readerId, provider);
-    if (_readers.containsKey(key)) {
-      throw StateError('Reader is already registered');
+    if (_readers.containsKey(key) || _releases.containsKey(key) ||
+        _retirements.containsKey(key) ||
+        (_sessions[key]?.isNotEmpty ?? false)) {
+      throw StateError('Reader is already registered or still draining');
     }
     _readers[key] = (reader: reader, token: Object());
     notifyListeners();
@@ -170,6 +173,40 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
     if (identical(_readers[key]?.reader, reader)) {
       _readers.remove(key);
       notifyListeners();
+    }
+  }
+
+  /// Retire one registration without allowing a replacement to race its
+  /// shutdown. Failed shutdown reserves the key until process restart or an
+  /// explicit recovery mechanism can prove native ownership was released.
+  Future<void> retireReader({
+    required String readerId,
+    required String provider,
+    required ExternalPageReader reader,
+    required Future<void> Function() shutdown,
+  }) {
+    final key = (readerId, provider);
+    if (!identical(_readers[key]?.reader, reader)) {
+      return Future<void>.error(StateError('Reader no longer owns registration'));
+    }
+    final completion = Completer<void>();
+    _retirements[key] = completion.future;
+    unregister(readerId: readerId, provider: provider, reader: reader);
+    unawaited(_finishRetirement(key, shutdown, completion));
+    return completion.future;
+  }
+
+  Future<void> _finishRetirement(
+    (String, String) key,
+    Future<void> Function() shutdown,
+    Completer<void> completion,
+  ) async {
+    try {
+      await shutdown();
+      _retirements.remove(key);
+      completion.complete();
+    } catch (error, stack) {
+      completion.completeError(error, stack);
     }
   }
 

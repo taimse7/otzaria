@@ -67,10 +67,12 @@ jobs:
           lib/plugins/view/plugin_settings_screen.dart
           lib/external_reader/external_storage_preferences.dart
           lib/external_reader/selected_local_book_reader.dart
+          lib/external_reader/registered_local_book_reader.dart
           lib/external_reader/local_volume_binding.dart
           lib/external_reader/windows_local_volume_identity_source.dart
           test/external_reader/external_storage_preferences_test.dart
           test/external_reader/selected_local_book_reader_test.dart
+          test/external_reader/registered_local_book_reader_test.dart
           test/external_reader/local_volume_binding_test.dart
           test/external_reader/external_reader_storage_settings_test.dart
           lib/external_reader/external_reader_screen.dart
@@ -116,6 +118,7 @@ jobs:
           flutter test --no-pub
           test/external_reader/external_storage_preferences_test.dart
           test/external_reader/selected_local_book_reader_test.dart
+          test/external_reader/registered_local_book_reader_test.dart
           test/external_reader/external_reader_storage_settings_test.dart
           test/external_reader/external_reader_test.dart
           test/tabs/reading_screen_regression_test.dart
