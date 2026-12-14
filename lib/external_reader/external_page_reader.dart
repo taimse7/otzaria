@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -131,6 +132,11 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
   final _readers =
       <(String, String), ({ExternalPageReader reader, Object token})>{};
 
+  // All windows share the host registry. Track ownership by reader/provider,
+  // including sessions whose tabs have been removed but close is still pending.
+  final _sessions = <(String, String), Set<ExternalPageSession>>{};
+  final _releases = <(String, String), Future<void>>{};
+
   void register({
     required String readerId,
     required String provider,
@@ -221,9 +227,66 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
     String readerId,
     ExternalReaderRequest request,
   ) {
-    final reader = _readers[(readerId, request.provider)]?.reader;
-    if (reader == null) return null;
-    return ExternalPageSession(reader, request);
+    final key = (readerId, request.provider);
+    final reader = _readers[key]?.reader;
+    if (reader == null || _releases.containsKey(key)) {
+      return null;
+    }
+    final session = ExternalPageSession._tracked(
+      reader,
+      request,
+      (closed) {
+        final sessions = _sessions[key];
+        sessions?.remove(closed);
+        if (sessions != null && sessions.isEmpty) {
+          _sessions.remove(key);
+        }
+      },
+    );
+    (_sessions[key] ??= <ExternalPageSession>{}).add(session);
+    return session;
+  }
+
+  /// Host-only drain, called while the corresponding reader blocks new opens.
+  /// Close all affected sessions, including in-flight and hidden tabs. A
+  /// failed close remains tracked and prevents a false safe-release result.
+  /// The host must separately drain resources not owned by these sessions.
+  Future<void> releaseSessions({
+    required String readerId,
+    required String provider,
+  }) {
+    final key = (readerId, provider);
+    final existing = _releases[key];
+    if (existing != null) {
+      return existing;
+    }
+    final completion = Completer<void>();
+    _releases[key] = completion.future;
+    unawaited(_releaseSessions(key, completion));
+    return completion.future;
+  }
+
+  Future<void> _releaseSessions(
+    (String, String) key,
+    Completer<void> completion,
+  ) async {
+    try {
+      final sessions = _sessions[key]?.toList(growable: false) ?? [];
+      final closes = [
+        for (final session in sessions) session.close(),
+      ];
+      // Sessions are marked closed synchronously. Existing views can clear
+      // rasters and present retry without deleting their tab or history.
+      if (sessions.isNotEmpty) {
+        notifyListeners();
+      }
+      await Future.wait<void>(closes);
+      completion.complete();
+    } catch (error, stack) {
+      completion.completeError(error, stack);
+    } finally {
+      _releases.remove(key);
+    }
   }
 }
 
@@ -231,15 +294,19 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
 /// conversion. Only one render can be in flight; closing waits for that render
 /// and disposes any result that has not been delivered.
 class ExternalPageSession {
-  ExternalPageSession(this._reader, this.request);
+  ExternalPageSession(this._reader, this.request) : _onClosed = null;
+
+  ExternalPageSession._tracked(this._reader, this.request, this._onClosed);
 
   static const int maxRasterEdge = 2048;
   final ExternalPageReader _reader;
   final ExternalReaderRequest request;
+  final void Function(ExternalPageSession)? _onClosed;
   Future<ExternalPageDocument>? _opening;
   Future<ui.Image>? _rendering;
   Future<void>? _closing;
   bool _closed = false;
+  bool get isClosed => _closed;
 
   Future<ExternalPageDocument> _open() {
     if (_closed) throw StateError('Reader session is closed');
@@ -312,7 +379,9 @@ class ExternalPageSession {
 
   Future<void> close() {
     _closed = true;
-    return _closing ??= _close();
+    return _closing ??= _close().then<void>((_) {
+      _onClosed?.call(this);
+    });
   }
 
   Future<void> _close() async {

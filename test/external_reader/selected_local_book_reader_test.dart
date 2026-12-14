@@ -124,6 +124,7 @@ void main() {
   late _Policy policy;
   late SelectedLocalBookReader reader;
   late List<String> opened;
+  late List<_Document> documents;
   late int changes;
   late int releases;
   Completer<void>? releaseGate;
@@ -133,7 +134,10 @@ void main() {
   Completer<void>? openGate;
   Completer<void>? twoOpened;
 
-  SelectedLocalBookReader makeReader({LocalVolumeIdentitySource? volumeSource}) => SelectedLocalBookReader(
+  SelectedLocalBookReader makeReader({
+    LocalVolumeIdentitySource? volumeSource,
+    ExternalPageReaderRegistry? registry,
+  }) => SelectedLocalBookReader(
     volumeSource: volumeSource,
     preferences: ExternalStoragePreferences(
       repository, pluginId: 'test.reader', provider: 'otzar',
@@ -159,6 +163,9 @@ void main() {
       if (releaseFails) {
         throw const FileSystemException('Native handle still open');
       }
+      if (registry != null) {
+        await registry.releaseSessions(readerId: 'test.reader', provider: 'otzar');
+      }
     },
     openAuthorized: (request, path) async {
       opened.add(path);
@@ -171,7 +178,9 @@ void main() {
         await gate.future;
       }
       final pending = pendingOpen;
-      return pending == null ? _Document() : await pending.future;
+      final document = pending == null ? _Document() : await pending.future;
+      documents.add(document);
+      return document;
     },
   );
 
@@ -182,6 +191,7 @@ void main() {
     repository = _Repository();
     policy = _Policy();
     opened = [];
+    documents = [];
     changes = 0;
     releases = 0;
     releaseGate = null;
@@ -457,6 +467,33 @@ void main() {
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
     expect((await reader.resumeStorage()).status, ExternalStorageStatus.ready);
     expect(await reader.isLocallyAvailable(request(123)), isTrue);
+  });
+
+  test('release closes actual registered sessions before reporting released', () async {
+    final registry = ExternalPageReaderRegistry();
+    reader.dispose();
+    reader = makeReader(registry: registry);
+    registry.register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    expect((await reader.selectStorage(root.path, isDriveRoot: true)).status,
+        ExternalStorageStatus.ready);
+    final first = registry.createSession('test.reader', request(123))!;
+    final second = registry.createSession('test.reader', request(123))!;
+    await first.pageCount();
+    await second.pageCount();
+    final saved = repository.saved;
+    expect((await reader.releaseStorage()).status, ExternalStorageStatus.released);
+    expect(documents.map((document) => document.closes), [1, 1]);
+    expect(first.isClosed, isTrue);
+    expect(second.isClosed, isTrue);
+    expect(repository.saved, saved);
+    await expectLater(first.pageCount(), throwsStateError);
+    policy.restorePath = root.path;
+    expect((await reader.resumeStorage()).status, ExternalStorageStatus.ready);
+    final resumed = registry.createSession('test.reader', request(123))!;
+    await resumed.pageCount();
+    await resumed.close();
+    expect(documents.map((document) => document.closes), [1, 1, 1]);
+    registry.dispose();
   });
 
   test('release failure never reports released and can be retried', () async {

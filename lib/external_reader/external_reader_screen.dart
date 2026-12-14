@@ -42,7 +42,10 @@ class ExternalReaderScreen extends StatefulWidget {
 }
 
 class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
+  ExternalPageReaderRegistry get _registry =>
+      widget.registry ?? ExternalPageReaderRegistry.instance;
   ExternalPageSession? _session;
+  bool _releaseUpdateScheduled = false;
   ExternalRasterWindow? _window;
   List<ui.Size>? _sizes;
   int? get _pageCount => _sizes?.length;
@@ -63,6 +66,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   @override
   void initState() {
     super.initState();
+    _registry.addListener(_registryChanged);
     final zoom = widget.tab.zoom;
     _transform.value = _transform.value.clone()
       ..setEntry(0, 0, zoom)
@@ -93,9 +97,55 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant ExternalReaderScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldRegistry = oldWidget.registry ?? ExternalPageReaderRegistry.instance;
+    if (!identical(oldRegistry, _registry)) {
+      oldRegistry.removeListener(_registryChanged);
+      _registry.addListener(_registryChanged);
+    }
+  }
+
+  void _registryChanged() {
+    if (!mounted || _releaseUpdateScheduled || _session?.isClosed != true) {
+      return;
+    }
+    final released = _session;
+    _releaseUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _releaseUpdateScheduled = false;
+      if (!mounted || !identical(_session, released) ||
+          released?.isClosed != true) {
+        return;
+      }
+      final window = _window;
+      setState(() {
+        _session = null;
+        _window = null;
+        _sizes = null;
+        _busy = false;
+        _error = 'הקריאה הופסקה. אפשר לפתוח שוב לאחר חיבור הכונן.';
+      });
+      // Dispose old rasters after descendants detach from the window.
+      WidgetsBinding.instance.addPostFrameCallback((_) => window?.dispose());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _retry() {
+    if (!_active || _busy || _session != null) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    unawaited(_start());
+  }
+
   Future<void> _start() async {
-    final registry = widget.registry ?? ExternalPageReaderRegistry.instance;
-    final session = registry.createSession(
+    final session = _registry.createSession(
       widget.tab.readerId,
       widget.tab.request,
     );
@@ -109,7 +159,9 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     _session = session;
     try {
       final sizes = await session.pageSizes();
-      if (!mounted) return;
+      if (!mounted || !identical(_session, session) || session.isClosed) {
+        return;
+      }
       setState(() {
         _sizes = sizes;
         _window = ExternalRasterWindow(session);
@@ -130,8 +182,12 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
       unawaited(session.close().catchError((Object error) {
         debugPrint('External reader close failed: ${error.runtimeType}');
       }));
-      if (!mounted) return;
+      if (!mounted || !identical(_session, session) ||
+          (session.isClosed && _releaseUpdateScheduled)) {
+        return;
+      }
       setState(() {
+        _session = null;
         _busy = false;
         _error = 'לא ניתן לפתוח את הספר';
       });
@@ -204,6 +260,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
 
   @override
   void dispose() {
+    _registry.removeListener(_registryChanged);
     _zoomTimer?.cancel();
     _transform.dispose();
     _window?.dispose();
@@ -216,7 +273,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     super.dispose();
   }
 
-  bool get _ready => !_busy && _pageCount != null;
+  bool get _ready => !_busy && _pageCount != null && _session?.isClosed == false;
 
   void _navigate(int page) {
     final count = _pageCount;
@@ -477,7 +534,18 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
             child: _busy
                 ? const LoadingIndicator()
                 : _error != null
-                ? Center(child: Text(_error!))
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_error!, textAlign: TextAlign.center),
+                        TextButton(
+                          onPressed: _active ? _retry : null,
+                          child: const Text('נסה לפתוח שוב'),
+                        ),
+                      ],
+                    ),
+                  )
                 : Stack(
                     children: [
                       Positioned.fill(
@@ -495,12 +563,12 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                                 active: _active,
                                 initialAnchor: widget.tab.scrollAnchor,
                                 onAnchorChanged: (anchor) {
-                                  if (mounted && _active && !widget.tab.layoutMode.isBookView) {
+                                  if (mounted && _active && _ready && !widget.tab.layoutMode.isBookView) {
                                     widget.tab.scrollAnchor = anchor;
                                   }
                                 },
                                 onPageChanged: (page) {
-                                  if (mounted && _active && !widget.tab.layoutMode.isBookView) {
+                                  if (mounted && _active && _ready && !widget.tab.layoutMode.isBookView) {
                                     setState(() => widget.tab.pageNumber = page);
                                   }
                                 },

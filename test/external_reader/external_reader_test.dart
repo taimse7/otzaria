@@ -56,6 +56,8 @@ class _Document implements ExternalPageDocument {
   final metrics = <int>[];
   int closes = 0;
   Completer<ui.Image>? pending;
+  Completer<void>? pendingClose;
+  bool failClose = false;
 
   @override
   int get pageCount => count;
@@ -77,6 +79,13 @@ class _Document implements ExternalPageDocument {
   @override
   Future<void> close() async {
     closes++;
+    final gate = pendingClose;
+    if (gate != null) {
+      await gate.future;
+    }
+    if (failClose) {
+      throw StateError('Synthetic native close failure');
+    }
   }
 }
 
@@ -216,6 +225,97 @@ void main() {
     expect(reader.documents[1].closes, 1);
     registry.unregister(readerId: 'test.reader', provider: 'otzar', reader: reader);
     expect(registry.createSession('test.reader', request(101)), isNull);
+  });
+
+  test('release drains all owned sessions and blocks creation until close completes', () async {
+    final reader = _Reader();
+    final other = _Reader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader)
+      ..register(readerId: 'other', provider: 'otzar', reader: other);
+    final first = registry.createSession('local', request(101))!;
+    final second = registry.createSession('local', request(202))!;
+    final idle = registry.createSession('local', request(303))!;
+    final unrelated = registry.createSession('other', request(101))!;
+    await first.pageCount();
+    await second.pageCount();
+    await unrelated.pageCount();
+    final gate = Completer<void>();
+    reader.documents.first.pendingClose = gate;
+    final release = registry.releaseSessions(readerId: 'local', provider: 'otzar');
+    expect(registry.releaseSessions(readerId: 'local', provider: 'otzar'), same(release));
+    expect(first.isClosed, isTrue);
+    expect(second.isClosed, isTrue);
+    expect(idle.isClosed, isTrue);
+    expect(registry.createSession('local', request(404)), isNull);
+    expect(unrelated.isClosed, isFalse);
+    expect(other.documents.single.closes, 0);
+    await expectLater(first.pageCount(), throwsStateError);
+    gate.complete();
+    await release;
+    expect(reader.documents.map((document) => document.closes), [1, 1]);
+    expect(reader.requests, hasLength(2));
+    final resumed = registry.createSession('local', request(404))!;
+    await resumed.pageCount();
+    await resumed.close();
+    await unrelated.close();
+    registry.dispose();
+  });
+
+  test('failed session close prevents a successful release on repeat', () async {
+    final reader = _Reader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader);
+    final first = registry.createSession('local', request(101))!;
+    final second = registry.createSession('local', request(202))!;
+    await first.pageCount();
+    await second.pageCount();
+    reader.documents.first.failClose = true;
+    await expectLater(
+      registry.releaseSessions(readerId: 'local', provider: 'otzar'),
+      throwsStateError,
+    );
+    expect(reader.documents.map((document) => document.closes), [1, 1]);
+    await expectLater(
+      registry.releaseSessions(readerId: 'local', provider: 'otzar'),
+      throwsStateError,
+    );
+    expect(reader.documents.map((document) => document.closes), [1, 1]);
+    registry.dispose();
+  });
+
+  testWidgets('release preserves tab and page then explicit retry opens a new session', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final reader = _Reader(count: 5);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(
+      readerId: 'local', request: request(101), pageNumber: 3,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: ExternalReaderScreen(tab: tab, registry: registry),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(RawImage), findsOneWidget);
+    expect(tab.pageNumber, 3);
+    await registry.releaseSessions(readerId: 'local', provider: 'otzar');
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(find.byType(RawImage), findsNothing);
+    expect(tab.pageNumber, 3);
+    expect(reader.requests, hasLength(1));
+    await tester.tap(find.text('נסה לפתוח שוב'));
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 3);
+    expect(reader.requests, hasLength(2));
+    expect(find.byType(RawImage), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.map((document) => document.closes), [1, 1]);
+    expect(tester.takeException(), isNull);
+    registry.dispose();
   });
 
   test('registration is provider-specific and cannot be silently replaced', () {
