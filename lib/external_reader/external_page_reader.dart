@@ -81,7 +81,7 @@ abstract interface class ExternalLocalPageReader implements ExternalPageReader {
 
 /// Ready means a selected location is reachable, not that each document
 /// is authorized or readable.
-enum ExternalStorageStatus { unconfigured, unavailable, ready }
+enum ExternalStorageStatus { unconfigured, unavailable, ready, released }
 
 typedef ExternalStorageState = ({
   ExternalStorageStatus status,
@@ -101,6 +101,14 @@ abstract interface class ExternalStoragePageReader
     required bool isDriveRoot,
   });
   Future<ExternalStorageState> clearStorage();
+}
+
+/// Optional safe-release capability. Release does not erase the preference
+/// or eject a system volume. Resume must verify the saved volume identity.
+abstract interface class ExternalDetachableStorageReader
+    implements ExternalStoragePageReader {
+  Future<ExternalStorageState> releaseStorage();
+  Future<ExternalStorageState> resumeStorage();
 }
 
 /// One document per session. Page numbers are 1-based. Returned images belong

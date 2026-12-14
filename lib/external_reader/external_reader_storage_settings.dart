@@ -194,6 +194,7 @@ class _StorageCardState extends State<_StorageCard> {
       ExternalStorageStatus.ready => 'הכונן זוהה בהצלחה',
       ExternalStorageStatus.unavailable => 'תיקיית הספרים אינה זמינה',
       ExternalStorageStatus.unconfigured => 'לא נבחר כונן',
+      ExternalStorageStatus.released => 'הכונן שוחרר על ידי אוצריא',
       null => _failed ? 'לא ניתן לבדוק את הכונן' : 'בודק כונן...',
     };
     return SettingsCard(
@@ -216,6 +217,8 @@ class _StorageCardState extends State<_StorageCard> {
               ),
               if (_state?.label case final label?)
                 Text(label, textDirection: TextDirection.ltr),
+              if (_state?.status == ExternalStorageStatus.released)
+                const Text('כעת אפשר לבקש הוצאה בטוחה במערכת ההפעלה.'),
               if (_busy) const LinearProgressIndicator(),
               const SizedBox(height: AppTokens.spaceSM),
               Wrap(
@@ -234,6 +237,20 @@ class _StorageCardState extends State<_StorageCard> {
                     text: 'בדוק שוב',
                     onPressed: _busy ? null : _refresh,
                   ),
+                  if (widget.reader case final ExternalDetachableStorageReader detachable) ...[
+                    if (_state?.status != ExternalStorageStatus.unconfigured &&
+                        _state?.status != ExternalStorageStatus.released)
+                      ActionButton.neutral(
+                        text: 'שחרר כונן',
+                        onPressed: _busy ? null : () => _run(detachable.releaseStorage),
+                      ),
+                    if (_state?.status != ExternalStorageStatus.ready &&
+                        _state?.status != ExternalStorageStatus.unconfigured)
+                      ActionButton.neutral(
+                        text: 'חבר כונן שמור',
+                        onPressed: _busy ? null : () => _run(detachable.resumeStorage),
+                      ),
+                  ],
                   ActionButton.neutral(
                     text: 'הסר בחירה',
                     onPressed: _busy || _state?.status == ExternalStorageStatus.unconfigured

@@ -25,6 +25,7 @@ final class LocalBookLocator {
   String? _directory;
   int _generation = 0;
   int _active = 0;
+  Completer<void>? _idle;
 
   String? get selectedDirectory => _directory;
 
@@ -74,6 +75,15 @@ final class LocalBookLocator {
     }
     _pending.clear();
     _queue.clear();
+  }
+
+  /// Call after clear() to wait for physical filesystem probes, not only
+  /// for their detached callers. New work must remain disabled by the host.
+  Future<void> drain() {
+    if (_active == 0 && _queue.isEmpty) {
+      return Future<void>.value();
+    }
+    return (_idle ??= Completer<void>()).future;
   }
 
   Future<LocalBookPresence> presence(int id) {
@@ -128,6 +138,10 @@ final class LocalBookLocator {
       if (identical(_pending[probe.id], probe)) _pending.remove(probe.id);
       _active--;
       _pump();
+      if (_active == 0 && _queue.isEmpty) {
+        _idle?.complete();
+        _idle = null;
+      }
     }
   }
 

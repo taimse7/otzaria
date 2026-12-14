@@ -44,6 +44,25 @@ class _Reader implements ExternalStoragePageReader {
       throw StateError('Settings must not open books');
 }
 
+class _DetachableReader extends _Reader implements ExternalDetachableStorageReader {
+  int releases = 0;
+  int resumes = 0;
+
+  @override
+  Future<ExternalStorageState> releaseStorage() async {
+    releases++;
+    state = (status: ExternalStorageStatus.released, label: null);
+    return state;
+  }
+
+  @override
+  Future<ExternalStorageState> resumeStorage() async {
+    resumes++;
+    state = (status: ExternalStorageStatus.ready, label: '/saved');
+    return state;
+  }
+}
+
 void main() {
   const owner = 'test.reader';
   late ExternalPageReaderRegistry registry;
@@ -99,6 +118,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(reader.clears, 1);
     expect(find.text('לא נבחר כונן'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('release and resume are distinct from erasing selection', (tester) async {
+    registry.unregister(readerId: owner, provider: 'otzar', reader: reader);
+    final detachable = _DetachableReader()
+      ..state = (status: ExternalStorageStatus.ready, label: '/saved');
+    registry.register(readerId: owner, provider: 'otzar', reader: detachable);
+    await show(tester, picker: (_, {required isDriveRoot}) async => null);
+    await tester.tap(find.text('שחרר כונן'));
+    await tester.pumpAndSettle();
+    expect(detachable.releases, 1);
+    expect(detachable.clears, 0);
+    expect(find.text('הכונן שוחרר על ידי אוצריא'), findsOneWidget);
+    await tester.tap(find.text('חבר כונן שמור'));
+    await tester.pumpAndSettle();
+    expect(detachable.resumes, 1);
+    expect(detachable.selections, isEmpty);
+    expect(find.text('הכונן זוהה בהצלחה'), findsOneWidget);
     await finish(tester);
   });
 

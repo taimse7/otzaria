@@ -95,6 +95,19 @@ void main() {
     expect(await locator.presence(7), LocalBookPresence.absent);
   });
 
+  test('clear and drain detach callers and finish pending filesystem work', () async {
+    final books = await folder('books');
+    await book(books, 1);
+    expect(await locator.select(root.path), isTrue);
+    final pending = [for (var id = 1; id <= 20; id++) locator.presence(id)];
+    locator.clear();
+    await locator.drain();
+    expect(await Future.wait(pending), everyElement(LocalBookPresence.unavailable));
+    expect(locator.selectedDirectory, isNull);
+    expect(await locator.select(root.path), isTrue);
+    expect(await locator.presence(1), LocalBookPresence.present);
+  });
+
   test('removed directory is not treated as an absent book', () async {
     final books = await folder('books');
     expect(await locator.select(root.path), isTrue);

@@ -1,0 +1,413 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_storage_preferences.dart';
+import 'package:otzaria/external_reader/local_book_locator.dart';
+
+/// Trusted host policy, not a plugin bridge. Implementations must check the
+/// active installation, read authorization and selected volume identity.
+/// A saved path or matching filename alone is never sufficient.
+abstract interface class LocalBookAccessPolicy {
+  Future<bool> confirmSelection(String directory);
+
+  /// Resolve a saved preference only against a durable, previously approved
+  /// volume binding. Return the current path in the saved selection mode
+  /// (drive root or explicit folder), or null. Never grant from a path alone.
+  Future<String?> restoreSelection(ExternalStoragePreference preference);
+
+  /// Check the existing authorization and volume identity without granting it.
+  Future<bool> isSelectionCurrent(String directory);
+  Future<bool> canRead(String directory, ExternalReaderRequest request);
+}
+
+/// The implementation must authorize the actual opened source (not just
+/// a pathname), open read-only, and close resources on failure.
+typedef AuthorizedDocumentOpener = Future<ExternalPageDocument> Function(
+  ExternalReaderRequest request,
+  String sourcePath,
+);
+
+/// Composes the host storage UI with the existing bounded locator. No private
+/// format implementation, decoding, or JavaScript access lives here.
+final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
+  SelectedLocalBookReader({
+    required ExternalStoragePreferences preferences,
+    required LocalBookAccessPolicy access,
+    required AuthorizedDocumentOpener openAuthorized,
+    required Future<void> Function() releaseDocuments,
+    required void Function() onAvailabilityChanged,
+    required int? Function(ExternalReaderRequest) catalogId,
+  }) : _preferences = preferences,
+       _access = access,
+       _openAuthorized = openAuthorized,
+       _releaseDocuments = releaseDocuments,
+       _onAvailabilityChanged = onAvailabilityChanged,
+       _catalogId = catalogId;
+
+  final ExternalStoragePreferences _preferences;
+  final LocalBookAccessPolicy _access;
+  final AuthorizedDocumentOpener _openAuthorized;
+  // Host closes all its affected viewer sessions, preserving tab/history state,
+  // and drains their native handles and any policy-owned volume resources.
+  final Future<void> Function() _releaseDocuments;
+  final void Function() _onAvailabilityChanged;
+  final int? Function(ExternalReaderRequest) _catalogId;
+  final _locator = LocalBookLocator();
+
+  // Bound host policy work as well as the underlying filesystem probes.
+  static const maxConcurrentAvailabilityChecks = 4;
+  static const maxConcurrentOpens = 2;
+  int _activeChecks = 0;
+  int _activeOpens = 0;
+  int _generation = 0;
+  bool _changing = false;
+  bool _disposed = false;
+  bool _released = false;
+  bool _manualReleaseRequested = false;
+  Completer<void>? _idle;
+
+  static const ExternalStorageState _unconfigured = (
+    status: ExternalStorageStatus.unconfigured,
+    label: null,
+  );
+  static const ExternalStorageState _unavailable = (
+    status: ExternalStorageStatus.unavailable,
+    label: null,
+  );
+
+  bool _current(int generation) =>
+      !_disposed && generation == _generation;
+
+  bool _active(int generation) =>
+      _current(generation) && !_changing && !_released;
+
+  void _signalIdle() {
+    if (_activeChecks == 0 && _activeOpens == 0) {
+      _idle?.complete();
+      _idle = null;
+    }
+  }
+
+  Future<void> _drain() async {
+    if (_activeChecks != 0 || _activeOpens != 0) {
+      await (_idle ??= Completer<void>()).future;
+    }
+    await _locator.drain();
+    await _releaseDocuments();
+  }
+
+  /// Call on disable, revocation or confirmed storage removal. Existing
+  /// document lifetimes remain the responsibility of the trusted opener.
+  void invalidate() {
+    if (_disposed) {
+      return;
+    }
+    _generation++;
+    _locator.clear();
+    _onAvailabilityChanged();
+  }
+
+  void dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _generation++;
+    _locator.clear();
+  }
+
+  @override
+  Future<ExternalStorageState> storageState() async {
+    if (_disposed || _changing) {
+      return _unavailable;
+    }
+    if (_released) {
+      return (status: ExternalStorageStatus.released, label: null);
+    }
+    final generation = _generation;
+    final directory = _locator.selectedDirectory;
+    if (directory != null) {
+      if (_activeChecks >= maxConcurrentAvailabilityChecks) {
+        return _unavailable;
+      }
+      _activeChecks++;
+      var valid = false;
+      try {
+        valid = await Directory(directory).exists() &&
+            _active(generation) &&
+            await _access.isSelectionCurrent(directory);
+      } on Exception {
+        // A failed identity or accessibility check cannot publish ready.
+      } finally {
+        _activeChecks--;
+        _signalIdle();
+      }
+      if (!_active(generation)) {
+        return _unavailable;
+      }
+      if (valid) {
+        return (status: ExternalStorageStatus.ready, label: directory);
+      }
+      invalidate();
+      return (status: ExternalStorageStatus.unavailable, label: directory);
+    }
+    final saved = await _preferences.load();
+    if (!_active(generation)) {
+      return _unavailable;
+    }
+    // The host invokes restoreStorageIfNeeded once at startup and on a
+    // verified reconnect. A status query must never silently resume released storage.
+    return saved == null
+        ? _unconfigured
+        : (status: ExternalStorageStatus.unavailable, label: saved.path);
+  }
+
+  @override
+  Future<ExternalStorageState> selectStorage(
+    String absolutePath, {
+    required bool isDriveRoot,
+  }) async {
+    if (_disposed || _changing) {
+      return _unavailable;
+    }
+    _changing = true;
+    final generation = ++_generation;
+    _locator.clear();
+    var committed = false;
+    try {
+      await _drain();
+      if (!_current(generation)) {
+        return _unavailable;
+      }
+      _released = false;
+      final found = await _locator.select(absolutePath, isDriveRoot: isDriveRoot);
+      final directory = _locator.selectedDirectory;
+      if (!_current(generation) || !found || directory == null) {
+        return _unavailable;
+      }
+      if (!await _access.confirmSelection(directory) || !_current(generation)) {
+        return _unavailable;
+      }
+      final saved = await _preferences.save((
+        path: absolutePath,
+        isDriveRoot: isDriveRoot,
+      ));
+      if (!saved || !_current(generation)) {
+        return _unavailable;
+      }
+      if (!await _access.isSelectionCurrent(directory) ||
+          !_current(generation)) {
+        return _unavailable;
+      }
+      committed = true;
+      _manualReleaseRequested = false;
+      return (status: ExternalStorageStatus.ready, label: directory);
+    } finally {
+      _changing = false;
+      // A failed selection may have resolved a path before authorization.
+      // Only the committed ready state may become visible to book probes.
+      if (!committed || !_current(generation)) {
+        _locator.clear();
+      }
+      if (!_disposed) {
+        _onAvailabilityChanged();
+      }
+    }
+  }
+
+  @override
+  Future<ExternalStorageState> clearStorage() async {
+    if (_disposed || _changing) {
+      return _unavailable;
+    }
+    _changing = true;
+    final generation = ++_generation;
+    _locator.clear();
+    try {
+      await _drain();
+      if (!_current(generation)) {
+        return _unavailable;
+      }
+      await _preferences.clear();
+      _released = false;
+      _manualReleaseRequested = false;
+      return _current(generation) ? _unconfigured : _unavailable;
+    } finally {
+      _changing = false;
+      if (!_disposed) {
+        _onAvailabilityChanged();
+      }
+    }
+  }
+
+  @override
+  Future<ExternalStorageState> releaseStorage() async {
+    if (_disposed || _changing) {
+      return _unavailable;
+    }
+    _changing = true;
+    final generation = ++_generation;
+    _locator.clear();
+    _manualReleaseRequested = true;
+    _released = false;
+    try {
+      await _drain();
+      if (!_current(generation)) {
+        return _unavailable;
+      }
+      _released = true;
+      return (status: ExternalStorageStatus.released, label: null);
+    } finally {
+      _changing = false;
+      if (!_disposed) {
+        _onAvailabilityChanged();
+      }
+    }
+  }
+
+  /// Host entry point for startup or a verified reconnect event. Do not
+  /// reopen storage after explicit release (even if release failed), and do
+  /// not tear down live documents on duplicate connection notifications.
+  Future<ExternalStorageState> restoreStorageIfNeeded() async {
+    if (_disposed || _changing || _manualReleaseRequested) {
+      return _released
+          ? (status: ExternalStorageStatus.released, label: null)
+          : _unavailable;
+    }
+    if (_locator.selectedDirectory != null) {
+      return storageState();
+    }
+    return _resumeStorage();
+  }
+
+  @override
+  Future<ExternalStorageState> resumeStorage() => _resumeStorage();
+
+  Future<ExternalStorageState> _resumeStorage() async {
+    if (_disposed || _changing) {
+      return _unavailable;
+    }
+    _changing = true;
+    final generation = ++_generation;
+    _locator.clear();
+    var committed = false;
+    try {
+      await _drain();
+      if (!_current(generation)) {
+        return _unavailable;
+      }
+      _released = false;
+      final saved = await _preferences.load();
+      if (!_current(generation)) {
+        return _unavailable;
+      }
+      if (saved == null) {
+        return _unconfigured;
+      }
+      final path = await _access.restoreSelection(saved);
+      if (path == null || !_current(generation)) {
+        return _unavailable;
+      }
+      final found = await _locator.select(path, isDriveRoot: saved.isDriveRoot);
+      final directory = _locator.selectedDirectory;
+      if (!found || directory == null || !_current(generation)) {
+        return _unavailable;
+      }
+      if (!await _access.isSelectionCurrent(directory) ||
+          !_current(generation)) {
+        return _unavailable;
+      }
+      committed = true;
+      _manualReleaseRequested = false;
+      return (status: ExternalStorageStatus.ready, label: directory);
+    } finally {
+      _changing = false;
+      if (!committed || !_current(generation)) {
+        _locator.clear();
+      }
+      if (!_disposed) {
+        _onAvailabilityChanged();
+      }
+    }
+  }
+
+  @override
+  Future<bool> isLocallyAvailable(ExternalReaderRequest request) async {
+    final generation = _generation;
+    final directory = _locator.selectedDirectory;
+    final id = _catalogId(request);
+    if (!_active(generation) || directory == null || id == null || id <= 0) {
+      return false;
+    }
+    if (_activeChecks >= maxConcurrentAvailabilityChecks) {
+      return false;
+    }
+    _activeChecks++;
+    try {
+      if (!await _access.canRead(directory, request) || !_active(generation)) {
+        return false;
+      }
+      final result = await _locator.presence(id);
+      return _active(generation) && result == LocalBookPresence.present;
+    } on Exception {
+      return false;
+    } finally {
+      _activeChecks--;
+      _signalIdle();
+    }
+  }
+
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) async {
+    final generation = _generation;
+    final directory = _locator.selectedDirectory;
+    final id = _catalogId(request);
+    if (!_active(generation) || directory == null || id == null || id <= 0) {
+      throw StateError('No authorized local book selection');
+    }
+    if (_activeOpens >= maxConcurrentOpens) {
+      throw StateError('Local reader is busy');
+    }
+    _activeOpens++;
+    try {
+      return await _openCurrent(request, id, directory, generation);
+    } finally {
+      _activeOpens--;
+      _signalIdle();
+    }
+  }
+
+  Future<ExternalPageDocument> _openCurrent(
+    ExternalReaderRequest request,
+    int id,
+    String directory,
+    int generation,
+  ) async {
+    if (!await _access.canRead(directory, request) || !_active(generation)) {
+      throw StateError('Local book access denied');
+    }
+    final path = await _locator.resolveForOpen(id);
+    if (path == null || !_active(generation)) {
+      throw StateError('Local book unavailable');
+    }
+    if (!await _access.canRead(directory, request) || !_active(generation)) {
+      throw StateError('Local book access denied');
+    }
+    final document = await _openAuthorized(request, path);
+    if (!_active(generation)) {
+      await document.close();
+      throw StateError('Local selection changed during open');
+    }
+    try {
+      if (await _access.canRead(directory, request) && _active(generation)) {
+        return document;
+      }
+    } catch (_) {
+      await document.close();
+      rethrow;
+    }
+    await document.close();
+    throw StateError('Local book access revoked');
+  }
+}
