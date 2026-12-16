@@ -112,6 +112,19 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     return binding != null && await binding.matchesBooks(source, directory);
   }
 
+  // Both checks remain authoritative and fresh. They are independent,
+  // and overlapping identity probes can share work in the platform source.
+  Future<bool> _authorizedVolume(
+    String directory, ExternalReaderRequest request, int generation,
+  ) async {
+    if (!_active(generation)) return false;
+    final results = await Future.wait<bool>([
+      _access.canRead(directory, request),
+      _volumeMatches(directory),
+    ]);
+    return _active(generation) && results.every((result) => result);
+  }
+
   void _clearLocator() {
     _binding = null;
     _locator.clear();
@@ -484,8 +497,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _activeChecks++;
     try {
-      if (!await _access.canRead(directory, request) || !_active(generation) ||
-        !await _volumeMatches(directory) || !_active(generation)) {
+      if (!await _authorizedVolume(directory, request, generation)) {
         return false;
       }
       final result = await _locator.presence(id);
@@ -524,16 +536,14 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     String directory,
     int generation,
   ) async {
-    if (!await _access.canRead(directory, request) || !_active(generation) ||
-        !await _volumeMatches(directory) || !_active(generation)) {
+    if (!await _authorizedVolume(directory, request, generation)) {
       throw StateError('Local book access denied');
     }
     final path = await _locator.resolveForOpen(id);
     if (path == null || !_active(generation)) {
       throw StateError('Local book unavailable');
     }
-    if (!await _access.canRead(directory, request) || !_active(generation) ||
-        !await _volumeMatches(directory) || !_active(generation)) {
+    if (!await _authorizedVolume(directory, request, generation)) {
       throw StateError('Local book access denied');
     }
     final document = await _openAuthorized(request, path);
@@ -542,8 +552,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       throw StateError('Local selection changed during open');
     }
     try {
-      if (await _access.canRead(directory, request) && _active(generation) &&
-          await _volumeMatches(directory) && _active(generation)) {
+      if (await _authorizedVolume(directory, request, generation)) {
         return document;
       }
     } catch (_) {

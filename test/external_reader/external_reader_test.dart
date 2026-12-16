@@ -17,6 +17,7 @@ import 'package:otzaria/navigation/view/tab_visuals.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
+import 'package:otzaria/widgets/navigation/nav_side_panel.dart';
 import 'package:otzaria/widgets/navigation/book_view_fit_action.dart';
 import 'package:otzaria/widgets/navigation/reader_nav_center.dart';
 import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
@@ -493,6 +494,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(reader.documents.single.closes, 1);
+  });
+
+  testWidgets('shared navigation pane jumps to a page and preserves the tab', (tester) async {
+    final reader = _Reader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 600);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(NavPanelToggleButton));
+    await tester.pumpAndSettle();
+    expect(find.text('עמוד 3'), findsOneWidget);
+    await tester.tap(find.text('עמוד 3'));
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 3);
+    expect(reader.documents.length, 1);
+    await tester.tap(find.byType(NavPanelToggleButton));
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 3);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(reader.documents.single.closes, 1);
+    registry.dispose();
   });
 
   test('continuous layout is indexed and bounds visible pages', () {

@@ -12,6 +12,9 @@ import 'package:otzaria/widgets/navigation/app_top_bar.dart';
 import 'package:otzaria/widgets/navigation/book_view_actions.dart';
 import 'package:otzaria/widgets/navigation/book_view_fit_action.dart';
 import 'package:otzaria/widgets/navigation/reader_nav_center.dart';
+import 'package:otzaria/widgets/navigation/nav_side_panel.dart';
+import 'package:otzaria/widgets/layout/side_pane_specs.dart';
+import 'package:otzaria/widgets/lists/nav_tree_tile.dart';
 import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
 import 'package:otzaria/pdf_book/view/pdf_zoom_bar.dart';
@@ -55,6 +58,11 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   bool _started = false;
   String? _error;
   final _navPlacement = ReaderNavPlacement();
+  bool _showNavigation = false;
+  double _navigationWidth = 300;
+  void _setNavigation(bool visible) {
+    if (mounted && _ready) setState(() => _showNavigation = visible);
+  }
   final _transform = TransformationController();
   Timer? _zoomTimer;
   bool _showZoom = false;
@@ -497,6 +505,15 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     final count = _pageCount;
     return AppTopBar(
       minCenterWidth: ReaderNavCenter.minTitleWidth,
+      leadingItems: [
+        if (_ready)
+          AppTopBarItem(
+            widget: NavPanelToggleButton(
+              isOpen: _showNavigation,
+              onToggle: () => _setNavigation(!_showNavigation),
+            ),
+          ),
+      ],
       center: widget.isInCombinedView
           ? title
           : ReaderNavCenter(
@@ -589,7 +606,23 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                       ],
                     ),
                   )
-                : Stack(
+                : NavSidePanel(
+                    isOpen: _showNavigation,
+                    alignment: AlignmentDirectional.centerEnd,
+                    paneWidth: _navigationWidth,
+                    minMainContentWidth: SidePaneSpecs.pdfReaderNav.minMainContentWidth,
+                    minPaneWidth: SidePaneSpecs.pdfReaderNav.minPaneWidth,
+                    maxPaneWidth: SidePaneSpecs.pdfReaderNav.maxPaneWidth,
+                    isResizable: true,
+                    autoHandleResponsiveVisibility: false,
+                    onPaneWidthChanged: (width) => setState(() => _navigationWidth = width),
+                    onClose: () => _setNavigation(false),
+                    paneContent: _ExternalPageNavigation(
+                      pageCount: _pageCount!,
+                      page: widget.tab.pageNumber,
+                      onNavigate: _navigate,
+                    ),
+                    mainContent: Stack(
                     children: [
                       Positioned.fill(
                         child: LayoutBuilder(
@@ -678,6 +711,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                           ),
                         ),
                     ],
+                    ),
                   ),
           ),
         ],
@@ -685,3 +719,68 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     );
   }
 }
+
+/// Indexed page navigation; opening the pane never renders or scans a book.
+class _ExternalPageNavigation extends StatefulWidget {
+  const _ExternalPageNavigation({required this.pageCount, required this.page,
+    required this.onNavigate});
+  final int pageCount;
+  final int page;
+  final ValueChanged<int> onNavigate;
+
+  @override
+  State<_ExternalPageNavigation> createState() => _ExternalPageNavigationState();
+}
+
+class _ExternalPageNavigationState extends State<_ExternalPageNavigation> {
+  static const _rowExtent = 48.0;
+  late final ScrollController _scroll = ScrollController(
+    initialScrollOffset: (widget.page - 1) * _rowExtent,
+    keepScrollOffset: false,
+  );
+
+  @override
+  void didUpdateWidget(covariant _ExternalPageNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page == widget.page) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || !_scroll.position.hasContentDimensions) return;
+      final pos = _scroll.position;
+      final top = (widget.page - 1) * _rowExtent;
+      if (top < pos.pixels || top + _rowExtent > pos.pixels + pos.viewportDimension) {
+        _scroll.jumpTo((top - pos.viewportDimension / 2).clamp(0.0, pos.maxScrollExtent).toDouble());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Text('דפים', style: Theme.of(context).textTheme.titleSmall),
+      ),
+      Expanded(
+        child: ListView.builder(
+          controller: _scroll,
+          itemCount: widget.pageCount,
+          itemExtent: _rowExtent,
+          itemBuilder: (context, index) => NavTreeTile.heading(
+            title: 'עמוד ${index + 1}',
+            level: 0,
+            isSelected: widget.page == index + 1,
+            focusOnTap: true,
+            onTap: () => widget.onNavigate(index + 1),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+

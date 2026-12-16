@@ -148,19 +148,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Build the test applications only after the complete focused suite passes.
-      # Version overrides apply to the test artifacts, never to upstream releases.
+      # Pushes validate the SDK only. A manual dispatch explicitly requests the
+      # compatible test application after the focused suite passes.
       - name: Install Rust for native build hooks
+        if: github.event_name == 'workflow_dispatch'
         uses: dtolnay/rust-toolchain@stable
       - name: Prepare native Windows dependencies
-        if: runner.os == 'Windows'
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
         shell: pwsh
         run: |
           git config --global core.longpaths true
           python tool/ci/prepare_native_build_dependencies.py --platform windows --arch x64 --mode debug
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build compatible Windows debug application
-        if: runner.os == 'Windows'
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
         shell: pwsh
         run: |
           flutter build windows --debug --no-pub --build-name=0.9.99 --build-number=99900
@@ -172,6 +173,7 @@ jobs:
           New-Item -ItemType Directory -Force build/external-book-app | Out-Null
           Compress-Archive -Path 'build/windows/x64/runner/Debug/*' -DestinationPath build/external-book-app/otzaria-sdk-test.zip
       - name: Upload test application (no public release)
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: external-book-test-app-${{ matrix.os }}
