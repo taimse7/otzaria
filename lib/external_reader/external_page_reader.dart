@@ -353,6 +353,9 @@ class ExternalPageSession {
   bool _closed = false;
   bool get isClosed => _closed;
 
+  /// Exact geometry of a previously measured lazy page; no source access.
+  ui.Size? measuredPageSize(int page) => _closed ? null : _measured[page];
+
   Future<ExternalPageDocument> _open() {
     if (_closed) throw StateError('Reader session is closed');
     return _opening ??= Future<ExternalPageDocument>.sync(

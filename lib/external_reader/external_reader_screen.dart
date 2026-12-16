@@ -82,6 +82,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   Size _viewportSize = Size.zero;
   Size _spreadCanvas = Size.zero;
   bool _spreadScheduled = false;
+  int? _lastSpreadPage;
+  bool _spreadForward = true;
   double _pixelRatio = 1.0;
   double _lastReportedZoom = 1.0;
 
@@ -185,6 +187,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
       return;
     }
     _session = session;
+    _lastSpreadPage = null;
+    _spreadForward = true;
     _pendingSizes = null;
     try {
       final sizes = await session.initialPageSizes();
@@ -286,11 +290,26 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
       final rects = _spreadRects();
       _clampSpreadPan();
       final ratio = _pixelRatio * _zoom;
+      final pages = rects.keys.toList(growable: false);
+      final page = widget.tab.pageNumber;
+      final previous = _lastSpreadPage;
+      if (previous != null && previous != page) {
+        _spreadForward = page > previous;
+      }
+      _lastSpreadPage = page;
+      final edges = {
+        for (final entry in rects.entries)
+          entry.key: externalRasterEdge(entry.value.size, ratio),
+      };
+      final prefetchEdge = math.min(
+        ExternalRasterWindow.prefetchEdge, edges.values.reduce(math.max));
       _window?.show(
-        rects.keys.toList(growable: false),
-        maxEdges: {
-          for (final entry in rects.entries)
-            entry.key: externalRasterEdge(entry.value.size, ratio),
+        pages,
+        maxEdges: edges,
+        prefetch: {
+          for (final candidate in externalPrefetchPages(
+              pages, _pageCount!, forward: _spreadForward))
+            candidate: prefetchEdge,
         },
       );
     });

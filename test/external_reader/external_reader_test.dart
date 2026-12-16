@@ -465,13 +465,14 @@ void main() {
     expect(find.byType(ReaderPageNumberField), findsOneWidget);
     expect(find.byType(ResponsiveActionBar), findsOneWidget);
     expect(find.text('1/3'), findsOneWidget);
-    expect(reader.documents.single.renders, [1]);
+    expect(reader.documents.single.renders.first, 1);
+    expect(reader.documents.single.renders.length, lessThanOrEqualTo(3));
     await tester.tap(find.byTooltip('הבא'));
     await tester.pumpAndSettle();
     expect(find.text('2/3'), findsOneWidget);
     expect(tab.pageNumber, 2);
     expect((await bookmarkFromReadingTab(tab))!.index, 2);
-    expect(reader.documents.single.renders, [1, 2]);
+    expect(reader.documents.single.renders, containsAll([1, 2]));
     await tester.tap(find.text('2/3'));
     await tester.pump(const Duration(milliseconds: 60));
     await tester.enterText(find.byType(TextField), '3');
@@ -483,7 +484,7 @@ void main() {
     await tester.pump();
     expect(find.byType(PdfZoomBar), findsOneWidget);
     expect(find.text('125%'), findsOneWidget);
-    expect(reader.documents.single.renders, [1, 2, 3]);
+    expect(reader.documents.single.renders, containsAll([1, 2, 3]));
     await tester.pump(const Duration(seconds: 3));
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 640);
@@ -947,6 +948,99 @@ void main() {
     expect(noCover.pagesFor(5, 5), [5]);
   });
 
+  test('prefetch follows direction and never leaves the book', () {
+    expect(externalPrefetchPages([4, 5], 10, forward: true), [6, 7, 3]);
+    expect(externalPrefetchPages([4, 5], 10, forward: false), [3, 2, 6]);
+    expect(externalPrefetchPages([1], 2, forward: false), [2]);
+    expect(externalPrefetchPages([10], 10, forward: true), [9]);
+    expect(externalPrefetchPages([], 10, forward: true), isEmpty);
+  });
+
+  testWidgets('prefetch waits, reuses raster and promotes exact geometry', (tester) async {
+    final doc = _LazyDocument(count: 20, size: const ui.Size(800, 600));
+    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    await session.initialPageSizes();
+    final published = <int, ui.Size>{};
+    final window = ExternalRasterWindow(session,
+      onPageMeasured: (page, size) => published[page] = size);
+    window.show([4], maxEdges: {4: 512}, prefetch: {5: 512, 6: 512, 3: 512});
+    await tester.pump();
+    expect(doc.renders, [4]);
+    await tester.pump(const Duration(milliseconds: 119));
+    expect(doc.renders, [4]);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pump();
+    expect(doc.renders, [4, 5, 6, 3]);
+    expect(published.keys, [4]);
+    expect(window.retainedPrefetchCount, 3);
+    final prefetched = window.imageFor(5);
+    expect(prefetched, isNotNull);
+    window.show([5], maxEdges: {5: 512}, prefetch: {6: 512, 7: 512, 4: 512});
+    await tester.pump();
+    expect(window.imageFor(5), same(prefetched));
+    expect(published[5], const ui.Size(800, 600));
+    expect(doc.renders.where((page) => page == 5).length, 1);
+    window.show([]);
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(window.retainedCount, 0);
+    expect(doc.renders, [4, 5, 6, 3]);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('a jump discards stale prefetch and prioritizes the new visible page', (tester) async {
+    final reader = _Reader(count: 1000);
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    final window = ExternalRasterWindow(session);
+    window.show([1], maxEdges: {1: 512}, prefetch: {2: 512, 3: 512});
+    await tester.pump();
+    doc.pending = Completer<ui.Image>();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(doc.renders, [1, 2]);
+    window.show([731], maxEdges: {731: 512}, prefetch: {732: 512, 733: 512});
+    final pending = doc.pending!;
+    doc.pending = null;
+    pending.complete(sampleImage());
+    await tester.pump();
+    expect(doc.renders, [1, 2, 731]);
+    expect(window.imageFor(2), isNull);
+    expect(window.imageFor(731), isNotNull);
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    await tester.pump();
+    expect(doc.renders, [1, 2, 731, 732, 733]);
+    expect(window.retainedCount, 3);
+    window.dispose();
+    await session.close();
+    expect(doc.closes, 1);
+  });
+
+  testWidgets('closing a session during prefetch never publishes a late raster', (tester) async {
+    final reader = _Reader(count: 20);
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    final window = ExternalRasterWindow(session);
+    window.show([1], prefetch: {2: 512, 3: 512});
+    await tester.pump();
+    doc.pending = Completer<ui.Image>();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(doc.renders, [1, 2]);
+    final closing = session.close();
+    final pending = doc.pending!;
+    doc.pending = null;
+    pending.complete(sampleImage());
+    await tester.pump();
+    await closing;
+    expect(window.imageFor(2), isNull);
+    expect(doc.renders, [1, 2]);
+    expect(doc.closes, 1);
+    window.show([]);
+    expect(window.retainedCount, 0);
+    window.dispose();
+  });
+
   testWidgets('thumbnails share the render pump and yield to the reader', (tester) async {
     final reader = _Reader(count: 20);
     final session = ExternalPageSession(reader, request(101));
@@ -1027,7 +1121,8 @@ void main() {
     expect(tab.pageNumber, 731);
     expect(doc.metrics.length, 1000);
     expect(doc.renders, contains(731));
-    expect(doc.renders.length, lessThanOrEqualTo(3));
+    expect(doc.renders.length, lessThanOrEqualTo(
+      ExternalRasterWindow.maxPages + ExternalRasterWindow.maxPrefetchPages));
 
     await tester.drag(
       find.byKey(const ValueKey('external-reader-vertical-scroll')),

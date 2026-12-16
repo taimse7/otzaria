@@ -1,4 +1,5 @@
 import 'dart:ui' as ui;
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 
@@ -82,6 +83,8 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   ({int page, double fraction})? _anchor;
   double? _horizontalFraction;
   double _pixelRatio = 1.0;
+  int? _lastReadingPage;
+  bool _forward = true;
 
   @override
   void initState() {
@@ -154,11 +157,22 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       if (!listEquals(visible, _visiblePages)) {
         setState(() => _visiblePages = visible);
       }
+      final previousPage = _lastReadingPage;
+      if (previousPage != null && previousPage != page) {
+        _forward = page > previousPage;
+      }
+      _lastReadingPage = page;
       widget.window.show(
         visible,
         maxEdges: {
           for (final page in visible)
             page: externalRasterEdge(layout.pageRect(page - 1).size, _pixelRatio),
+        },
+        prefetch: {
+          for (final candidate in externalPrefetchPages(
+              visible, layout.count, forward: _forward))
+            candidate: math.min(ExternalRasterWindow.prefetchEdge,
+                externalRasterEdge(layout.pageRect(candidate - 1).size, _pixelRatio)),
         },
       );
       if (widget.page != page) widget.onPageChanged(page);
