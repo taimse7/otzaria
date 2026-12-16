@@ -44,7 +44,8 @@ class ExternalReaderScreen extends StatefulWidget {
   State<ExternalReaderScreen> createState() => _ExternalReaderScreenState();
 }
 
-class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
+class _ExternalReaderScreenState extends State<ExternalReaderScreen>
+    with SingleTickerProviderStateMixin {
   ExternalPageReaderRegistry get _registry =>
       widget.registry ?? ExternalPageReaderRegistry.instance;
   ExternalPageSession? _session;
@@ -59,9 +60,21 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   String? _error;
   final _navPlacement = ReaderNavPlacement();
   bool _showNavigation = false;
+  bool _handMode = false;
+  bool _thumbnailMode = false;
+  late final TabController _navigationTabs;
   double _navigationWidth = 300;
   void _setNavigation(bool visible) {
-    if (mounted && _ready) setState(() => _showNavigation = visible);
+    if (!mounted || !_ready) return;
+    if (!visible) _window?.showThumbnails(const []);
+    setState(() => _showNavigation = visible);
+  }
+
+  void _navigationTabChanged() {
+    final thumbnails = _navigationTabs.index == 1;
+    if (_thumbnailMode == thumbnails) return;
+    if (!thumbnails) _window?.showThumbnails(const []);
+    setState(() => _thumbnailMode = thumbnails);
   }
   final _transform = TransformationController();
   Timer? _zoomTimer;
@@ -76,6 +89,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   void initState() {
     super.initState();
     _registry.addListener(_registryChanged);
+    _navigationTabs = TabController(length: 2, vsync: this)
+      ..addListener(_navigationTabChanged);
     final zoom = widget.tab.zoom;
     _transform.value = _transform.value.clone()
       ..setEntry(0, 0, zoom)
@@ -101,7 +116,10 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
     } else {
       // Hidden tabs retain document identity and position, but not rasters.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_active) _window?.show(const []);
+        if (mounted && !_active) {
+          _window?.showThumbnails(const []);
+          _window?.show(const []);
+        }
       });
     }
   }
@@ -313,6 +331,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
   void dispose() {
     _registry.removeListener(_registryChanged);
     _zoomTimer?.cancel();
+    _navigationTabs.removeListener(_navigationTabChanged);
+    _navigationTabs.dispose();
     _transform.dispose();
     _window?.dispose();
     final session = _session;
@@ -545,6 +565,15 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
             overflowMenuOffset: const Offset(0, 8),
             actions: [
               _layoutAction(),
+              ActionButtonData.simple(
+                icon: _handMode ? FluentIcons.hand_left_24_filled
+                    : FluentIcons.hand_left_24_regular,
+                tooltip: _handMode ? 'בטל מצב יד' : 'מצב יד — גלילה בגרירת העכבר',
+                selected: _handMode,
+                onPressed: _ready ? () => setState(() => _handMode = !_handMode) : null,
+                compact: compact,
+                actionId: ToolbarActionId.handMode,
+              ),
               buildBookViewFitAction(
                 nextIsPage: _nextFitIsPage,
                 onPressed: _ready ? _toggleFit : null,
@@ -617,10 +646,33 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                     autoHandleResponsiveVisibility: false,
                     onPaneWidthChanged: (width) => setState(() => _navigationWidth = width),
                     onClose: () => _setNavigation(false),
-                    paneContent: _ExternalPageNavigation(
-                      pageCount: _pageCount!,
-                      page: widget.tab.pageNumber,
-                      onNavigate: _navigate,
+                    paneContent: Column(
+                      children: [
+                        NavPanelTabHeader(
+                          controller: _navigationTabs,
+                          tabs: const [
+                            (icon: OtzariaIcons.list_24_regular,
+                              iconFilled: OtzariaIcons.list_24_filled, label: 'ניווט'),
+                            (icon: FluentIcons.document_multiple_24_regular,
+                              iconFilled: FluentIcons.document_multiple_24_filled, label: 'דפים'),
+                          ],
+                        ),
+                        Expanded(
+                          child: _thumbnailMode
+                              ? _ExternalThumbnailList(
+                                  window: _window!,
+                                  pageCount: _pageCount!,
+                                  page: widget.tab.pageNumber,
+                                  active: _active && _showNavigation,
+                                  onNavigate: _navigate,
+                                )
+                              : _ExternalPageNavigation(
+                                  pageCount: _pageCount!,
+                                  page: widget.tab.pageNumber,
+                                  onNavigate: _navigate,
+                                ),
+                        ),
+                      ],
                     ),
                     mainContent: Stack(
                     children: [
@@ -636,6 +688,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen> {
                                 page: widget.tab.pageNumber,
                                 zoom: _zoom,
                                 fitWidth: widget.tab.fitWidth,
+                                handMode: _handMode,
                                 active: _active,
                                 initialAnchor: widget.tab.scrollAnchor,
                                 onAnchorChanged: (anchor) {
@@ -762,10 +815,6 @@ class _ExternalPageNavigationState extends State<_ExternalPageNavigation> {
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Text('דפים', style: Theme.of(context).textTheme.titleSmall),
-      ),
       Expanded(
         child: ListView.builder(
           controller: _scroll,
@@ -784,3 +833,125 @@ class _ExternalPageNavigationState extends State<_ExternalPageNavigation> {
   );
 }
 
+
+/// A virtualized thumbnail list. Only visible rows are submitted to the
+/// session's shared raster pump; no additional native session is opened.
+class _ExternalThumbnailList extends StatefulWidget {
+  const _ExternalThumbnailList({
+    required this.window, required this.pageCount, required this.page,
+    required this.active, required this.onNavigate,
+  });
+  final ExternalRasterWindow window;
+  final int pageCount;
+  final int page;
+  final bool active;
+  final ValueChanged<int> onNavigate;
+
+  @override
+  State<_ExternalThumbnailList> createState() => _ExternalThumbnailListState();
+}
+
+class _ExternalThumbnailListState extends State<_ExternalThumbnailList> {
+  static const _extent = 224.0;
+  late final ScrollController _scroll = ScrollController(
+    initialScrollOffset: (widget.page - 1) * _extent,
+    keepScrollOffset: false,
+  );
+  bool _scheduled = false;
+  bool _followPage = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_schedule);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ExternalThumbnailList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.page != oldWidget.page) _followPage = true;
+    _schedule();
+  }
+
+  void _schedule() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted || !widget.active || !_scroll.hasClients ||
+          !_scroll.position.hasContentDimensions) return;
+      final pos = _scroll.position;
+      if (_followPage) {
+        _followPage = false;
+        final top = (widget.page - 1) * _extent;
+        if (top < pos.pixels || top + _extent > pos.pixels + pos.viewportDimension) {
+          _scroll.jumpTo(top.clamp(0.0, pos.maxScrollExtent).toDouble());
+        }
+      }
+      final first = (pos.pixels / _extent).floor().clamp(0, widget.pageCount - 1);
+      final last = ((pos.pixels + pos.viewportDimension) / _extent).ceil()
+          .clamp(first + 1, widget.pageCount);
+      final pages = [
+        for (var index = first; index < last &&
+            index < first + ExternalRasterWindow.maxThumbnails; index++)
+          index + 1,
+      ];
+      widget.window.showThumbnails(pages);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  void dispose() {
+    _scroll.removeListener(_schedule);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _schedule();
+    return ListView.builder(
+      controller: _scroll,
+      itemExtent: _extent,
+      itemCount: widget.pageCount,
+      itemBuilder: (context, index) {
+        final page = index + 1;
+        final selected = widget.page == page;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Material(
+            color: selected ? Theme.of(context).colorScheme.secondaryContainer
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => widget.onNavigate(page),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: AnimatedBuilder(
+                      animation: widget.window,
+                      builder: (context, _) {
+                        final image = widget.window.thumbnailFor(page);
+                        if (image != null) {
+                          return RawImage(image: image, fit: BoxFit.contain);
+                        }
+                        return Center(child: Icon(widget.window.thumbnailFailed(page)
+                            ? Icons.broken_image_outlined : Icons.description_outlined));
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Text('עמוד $page'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

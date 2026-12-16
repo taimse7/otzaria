@@ -1,5 +1,7 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:otzaria/external_reader/external_reader_layout.dart';
@@ -50,6 +52,7 @@ class ExternalContinuousView extends StatefulWidget {
     required this.fitWidth,
     required this.onPageChanged,
     required this.active,
+    this.handMode = false,
     this.initialAnchor,
     this.onAnchorChanged,
   });
@@ -61,6 +64,7 @@ class ExternalContinuousView extends StatefulWidget {
   final bool fitWidth;
   final ValueChanged<int> onPageChanged;
   final bool active;
+  final bool handMode;
   final ({int page, double fraction})? initialAnchor;
   final ValueChanged<({int page, double fraction})>? onAnchorChanged;
 
@@ -217,7 +221,13 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       // A single scroll extent with only the current visible page widgets.
       // No widget, render object or raster is created for the rest of the book.
       return ScrollConfiguration(
-        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        behavior: ScrollConfiguration.of(context).copyWith(
+          scrollbars: false,
+          dragDevices: {
+            ...ScrollConfiguration.of(context).dragDevices,
+            if (widget.handMode) PointerDeviceKind.mouse,
+          },
+        ),
         child: Scrollbar(
           controller: _vertical,
           notificationPredicate: (n) => n.metrics.axis == Axis.vertical,

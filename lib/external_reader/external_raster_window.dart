@@ -23,11 +23,16 @@ class ExternalRasterWindow extends ChangeNotifier {
   final void Function(int page, ui.Size size)? onPageMeasured;
 
   static const int maxPages = 3;
+  static const int maxThumbnails = 6;
+  static const int thumbnailEdge = 192;
   static const int rasterEdge = ExternalPageSession.maxRasterEdge;
   final ExternalPageSession _session;
   final _images = <int, ({ui.Image image, int edge})>{};
   final _failures = <int, int>{};
   Map<int, int> _wanted = const {};
+  final _thumbnails = <int, ui.Image>{};
+  final _thumbnailFailures = <int>{};
+  List<int> _thumbnailWanted = const [];
   bool _running = false;
   bool _closed = false;
 
@@ -37,6 +42,30 @@ class ExternalRasterWindow extends ChangeNotifier {
 
   @visibleForTesting
   int get retainedCount => _images.length;
+
+  ui.Image? thumbnailFor(int page) => _thumbnails[page];
+  bool thumbnailFailed(int page) => _thumbnailFailures.contains(page);
+
+  @visibleForTesting
+  int get retainedThumbnailCount => _thumbnails.length;
+
+  /// The pane requests only its visible rows. All work shares the same pump;
+  /// a visible reading page always takes precedence over thumbnail work.
+  void showThumbnails(List<int> pages) {
+    if (_closed) return;
+    if (pages.length > maxThumbnails || pages.any((page) => page < 1) ||
+        pages.toSet().length != pages.length) {
+      throw ArgumentError('Invalid thumbnail window');
+    }
+    if (listEquals(_thumbnailWanted, pages)) return;
+    _thumbnailWanted = List<int>.unmodifiable(pages);
+    for (final page in _thumbnails.keys.toList(growable: false)) {
+      if (!pages.contains(page)) _thumbnails.remove(page)?.dispose();
+    }
+    _thumbnailFailures.removeWhere((page) => !pages.contains(page));
+    notifyListeners();
+    if (!_closed && !_running) unawaited(_pump());
+  }
 
   /// The requested edge is a cap, not a promise that the adapter can produce
   /// that much detail. Do not repeatedly request a higher edge if the source
@@ -77,7 +106,18 @@ class ExternalRasterWindow extends ChangeNotifier {
             break;
           }
         }
-        if (pending == null) return;
+        if (pending == null) {
+          int? thumbnail;
+          for (final page in _thumbnailWanted) {
+            if (!_thumbnails.containsKey(page) && !_thumbnailFailures.contains(page)) {
+              thumbnail = page;
+              break;
+            }
+          }
+          if (thumbnail == null) return;
+          await _renderThumbnail(thumbnail);
+          continue;
+        }
         final page = pending.key;
         final edge = pending.value;
         try {
@@ -110,6 +150,24 @@ class ExternalRasterWindow extends ChangeNotifier {
     }
   }
 
+  Future<void> _renderThumbnail(int page) async {
+    try {
+      final image = await _session.renderPage(page, maxEdge: thumbnailEdge);
+      if (_closed || !_thumbnailWanted.contains(page)) {
+        image.dispose();
+        return;
+      }
+      _thumbnails.remove(page)?.dispose();
+      _thumbnails[page] = image;
+      notifyListeners();
+    } catch (_) {
+      if (!_closed && _thumbnailWanted.contains(page)) {
+        _thumbnailFailures.add(page);
+        notifyListeners();
+      }
+    }
+  }
+
   void retry(int page) {
     if (_closed || !failed(page)) return;
     _failures.remove(page);
@@ -126,6 +184,12 @@ class ExternalRasterWindow extends ChangeNotifier {
     }
     _images.clear();
     _failures.clear();
+    _thumbnailWanted = const [];
+    for (final image in _thumbnails.values) {
+      image.dispose();
+    }
+    _thumbnails.clear();
+    _thumbnailFailures.clear();
     super.dispose();
   }
 }

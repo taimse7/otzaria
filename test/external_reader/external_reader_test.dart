@@ -518,6 +518,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(tab.pageNumber, 3);
     expect(reader.documents.length, 1);
+    await tester.tap(find.text('דפים'));
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.edges, contains(ExternalRasterWindow.thumbnailEdge));
     await tester.tap(find.byType(NavPanelToggleButton));
     await tester.pumpAndSettle();
     expect(tab.pageNumber, 3);
@@ -942,6 +945,37 @@ void main() {
     expect(cover.previous(4), 3);
     expect(noCover.pagesFor(1, 5), [1, 2]);
     expect(noCover.pagesFor(5, 5), [5]);
+  });
+
+  testWidgets('thumbnails share the render pump and yield to the reader', (tester) async {
+    final reader = _Reader(count: 20);
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    final window = ExternalRasterWindow(session);
+    doc.pending = Completer<ui.Image>();
+    window.showThumbnails([1, 2, 3]);
+    await tester.pump();
+    expect(doc.renders, [1]);
+    expect(doc.edges, [ExternalRasterWindow.thumbnailEdge]);
+    window.show([10], maxEdges: {10: 512});
+    window.showThumbnails([2, 3]);
+    final pending = doc.pending!;
+    doc.pending = null;
+    pending.complete(sampleImage());
+    await tester.pump();
+    await tester.pump();
+    expect(doc.renders, [1, 10, 2, 3]);
+    expect(window.thumbnailFor(1), isNull);
+    expect(window.imageFor(10), isNotNull);
+    expect(window.retainedThumbnailCount, 2);
+    expect(() => window.showThumbnails(List.generate(7, (i) => i + 1)), throwsArgumentError);
+    window.showThumbnails(const []);
+    expect(window.retainedThumbnailCount, 0);
+    expect(window.imageFor(10), isNotNull);
+    window.dispose();
+    await session.close();
+    expect(doc.closes, 1);
   });
 
   testWidgets('raster window discards stale renders and limits retained pages', (tester) async {
