@@ -879,7 +879,9 @@ class _ExternalThumbnailListState extends State<_ExternalThumbnailList> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
       if (!mounted || !widget.active || !_scroll.hasClients ||
-          !_scroll.position.hasContentDimensions) return;
+          !_scroll.position.hasContentDimensions) {
+        return;
+      }
       final pos = _scroll.position;
       if (_followPage) {
         _followPage = false;
