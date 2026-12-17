@@ -92,6 +92,7 @@ class _Policy implements LocalBookAccessPolicy {
 
 class _Document implements ExternalPageDocument {
   int closes = 0;
+  bool closeFails = false;
 
   @override
   int get pageCount => 1;
@@ -106,6 +107,9 @@ class _Document implements ExternalPageDocument {
   @override
   Future<void> close() async {
     closes++;
+    if (closeFails) {
+      throw const FileSystemException('Rejected document still open');
+    }
   }
 }
 
@@ -509,6 +513,66 @@ void main() {
     expect((await reader.restoreStorageIfNeeded()).status, ExternalStorageStatus.unavailable);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
     expect((await reader.releaseStorage()).status, ExternalStorageStatus.released);
+  });
+
+  test('release retries rejected open and never reports a failed close as safe', () async {
+    await reader.selectStorage(root.path, isDriveRoot: true);
+    final saved = repository.saved;
+    final before = releases;
+    pendingOpen = Completer<_Document>();
+    startedOpen = Completer<void>();
+    final work = reader.open(request(123));
+    final rejected = expectLater(work, throwsA(isA<FileSystemException>()));
+    await startedOpen!.future;
+
+    final releasing = reader.releaseStorage();
+    final failedRelease = expectLater(
+      releasing, throwsA(isA<FileSystemException>()),
+    );
+    final document = _Document()..closeFails = true;
+    pendingOpen!.complete(document);
+    await rejected;
+    await failedRelease;
+
+    expect(document.closes, 2);
+    expect(releases, before + 1);
+    expect((await reader.storageState()).status, ExternalStorageStatus.unavailable);
+    expect(repository.saved, saved);
+    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    policy.restorePath = root.path;
+    expect((await reader.restoreStorageIfNeeded()).status,
+        ExternalStorageStatus.unavailable);
+
+    document.closeFails = false;
+    expect((await reader.releaseStorage()).status, ExternalStorageStatus.released);
+    expect(document.closes, 3);
+    expect((await reader.releaseStorage()).status, ExternalStorageStatus.released);
+    expect(document.closes, 3);
+  });
+
+  test('failed close after authorization loss blocks new opens until drain', () async {
+    await reader.selectStorage(root.path, isDriveRoot: true);
+    pendingOpen = Completer<_Document>();
+    startedOpen = Completer<void>();
+    final work = reader.open(request(123));
+    final rejected = expectLater(work, throwsA(isA<FileSystemException>()));
+    await startedOpen!.future;
+
+    policy.allowed = false;
+    final document = _Document()..closeFails = true;
+    pendingOpen!.complete(document);
+    await rejected;
+    policy.allowed = true;
+
+    expect((await reader.storageState()).status, ExternalStorageStatus.unavailable);
+    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    await expectLater(reader.open(request(123)), throwsStateError);
+    expect(opened, hasLength(1));
+    document.closeFails = false;
+    policy.restorePath = root.path;
+    expect((await reader.resumeStorage()).status, ExternalStorageStatus.ready);
+    expect(document.closes, 2);
+    expect(await reader.isLocallyAvailable(request(123)), isTrue);
   });
 
   test('storage removal clears selection and announces unavailable', () async {

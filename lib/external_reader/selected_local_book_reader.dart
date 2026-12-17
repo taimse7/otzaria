@@ -71,6 +71,9 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   final int? Function(ExternalReaderRequest) _catalogId;
   final LocalVolumeIdentitySource? _volumeSource;
   final _locator = LocalBookLocator();
+  // Documents rejected before ownership reaches a viewer session. Keep failed
+  // closes reachable until a subsequent drain proves their handles are closed.
+  final _failedRejectedCloses = Set<ExternalPageDocument>.identity();
   LocalVolumeBinding? _binding;
 
   // Bound host policy work as well as the underlying filesystem probes.
@@ -101,7 +104,8 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       !_disposed && generation == _generation;
 
   bool _active(int generation) =>
-      _current(generation) && !_changing && !_released && _suspension == null;
+      _current(generation) && !_changing && !_released && _suspension == null &&
+      _failedRejectedCloses.isEmpty;
 
   Future<bool> _volumeMatches(String directory) async {
     final source = _volumeSource;
@@ -213,7 +217,33 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
       await (_idle ??= Completer<void>()).future;
     }
     await _locator.drain();
-    await _releaseDocuments();
+    try {
+      await Future.wait<void>([
+        for (final document in _failedRejectedCloses.toList(growable: false))
+          _retryRejectedClose(document),
+      ]);
+    } finally {
+      // Even if a rejected open still owns a handle, drain the viewer sessions.
+      await _releaseDocuments();
+    }
+  }
+
+  Future<void> _retryRejectedClose(ExternalPageDocument document) async {
+    await document.close();
+    _failedRejectedCloses.remove(document);
+  }
+
+  Future<void> _closeRejectedDocument(
+    ExternalPageDocument document, int generation,
+  ) async {
+    try {
+      await document.close();
+    } catch (_) {
+      final wasActive = _active(generation);
+      _failedRejectedCloses.add(document);
+      if (wasActive) invalidate();
+      rethrow;
+    }
   }
 
   /// Call on disable, revocation or confirmed storage removal. Existing
@@ -238,7 +268,8 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
 
   @override
   Future<ExternalStorageState> storageState() async {
-    if (_disposed || _changing || _suspension != null) {
+    if (_disposed || _changing || _suspension != null ||
+        _failedRejectedCloses.isNotEmpty) {
       return _unavailable;
     }
     if (_released) {
@@ -548,7 +579,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     final document = await _openAuthorized(request, path);
     if (!_active(generation)) {
-      await document.close();
+      await _closeRejectedDocument(document, generation);
       throw StateError('Local selection changed during open');
     }
     try {
@@ -556,10 +587,10 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
         return document;
       }
     } catch (_) {
-      await document.close();
+      await _closeRejectedDocument(document, generation);
       rethrow;
     }
-    await document.close();
+    await _closeRejectedDocument(document, generation);
     throw StateError('Local book access revoked');
   }
 }
