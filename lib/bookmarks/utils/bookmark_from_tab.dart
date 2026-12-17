@@ -208,8 +208,10 @@ Future<Bookmark?> bookmarkFromReadingTab(
 OpenedTab tabFromBookmark(Bookmark bookmark, {double? screenWidth}) {
   final external = bookmark.externalReader;
   if (external != null) {
-    return external.open(bookmark.index, historySlot: bookmark.historySlot)
+    final tab = external.open(bookmark.index, historySlot: bookmark.historySlot)
       ..title = bookmark.book.title;
+    restoreReadingTabNavigationHistory(tab, bookmark.navigationHistory);
+    return tab;
   }
   final openLeftPane = shouldAutoOpenReadingLeftPane(screenWidth: screenWidth);
   if (bookmark.targetKind == BookmarkTargetKind.commentators) {

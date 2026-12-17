@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:otzaria/shortcuts/shortcut_helper.dart';
+import 'package:otzaria/shortcuts/shortcut_validator.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:otzaria/bookmarks/bloc/bookmark_bloc.dart';
 import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
@@ -64,8 +67,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   bool _releaseUpdateScheduled = false;
   bool _printOpen = false;
   late final Future<void> Function() _printAction = _print;
-  final _backPages = <int>[];
-  final _forwardPages = <int>[];
+  final _readerFocus = FocusNode(debugLabel: 'external reader');
   ExternalRasterWindow? _window;
   List<ui.Size>? _sizes;
   Map<int, ui.Size>? _pendingSizes;
@@ -367,6 +369,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   @override
   void dispose() {
     _registry.removeListener(_registryChanged);
+    _readerFocus.dispose();
     ReaderPrintDelegate.unregister(widget.tab, _printAction);
     _zoomTimer?.cancel();
     _navigationTabs.removeListener(_navigationTabChanged);
@@ -391,8 +394,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
     if (target == widget.tab.pageNumber) return;
     setState(() {
       if (recordHistory) {
-        _rememberPage(_backPages, widget.tab.pageNumber);
-        _forwardPages.clear();
+        widget.tab.rememberNavigation();
       }
       widget.tab.pageNumber = target;
       widget.tab.scrollAnchor = null;
@@ -400,22 +402,43 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
     _requestSpread();
   }
 
-  void _rememberPage(List<int> stack, int page) {
-    if (stack.isNotEmpty && stack.last == page) return;
-    if (stack.length >= 100) stack.removeAt(0);
-    stack.add(page);
+  void _historyMove({required bool backward}) {
+    if (!_ready) return;
+    final tab = widget.tab;
+    final target = backward
+        ? tab.takePreviousPage(_pageCount!)
+        : tab.takeNextPage(_pageCount!);
+    if (target == null) {
+      setState(() {});
+    } else {
+      _navigate(target, recordHistory: false);
+    }
   }
 
-  void _historyMove(List<int> from, List<int> to) {
-    if (!_ready) return;
-    while (from.isNotEmpty) {
-      final target = from.removeLast();
-      if (target == widget.tab.pageNumber || target > _pageCount!) continue;
-      _rememberPage(to, widget.tab.pageNumber);
-      _navigate(target, recordHistory: false);
-      return;
+  KeyEventResult _onReaderKey(FocusNode node, KeyEvent event) {
+    if (!_active || !_ready || _printOpen || ShortcutHelper.isEditingText) {
+      return KeyEventResult.ignored;
     }
-    setState(() {});
+    final actions = <String, VoidCallback>{
+      ShortcutValidator.zoomInKey: _zoomIn,
+      ShortcutValidator.zoomOutKey: _zoomOut,
+      ShortcutValidator.zoomResetKey: _resetZoom,
+      ShortcutValidator.fitPdfViewKey: _toggleFit,
+      ShortcutValidator.previousPdfLocationKey: () => _historyMove(backward: true),
+      ShortcutValidator.nextPdfLocationKey: () => _historyMove(backward: false),
+      ShortcutValidator.addBookmarkKey: () => unawaited(_addBookmark()),
+      if (_session?.supportsPrinting == true)
+        ShortcutValidator.printKey: () => unawaited(_print()),
+    };
+    for (final entry in actions.entries) {
+      if (ShortcutHelper.matchesShortcut(
+        event, ShortcutValidator.getShortcutValue(entry.key) ?? '',
+      )) {
+        entry.value();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _print() async {
@@ -743,15 +766,15 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
               ActionButtonData.simple(
                 icon: Icons.arrow_back,
                 tooltip: 'חזור למיקום קודם',
-                onPressed: _ready && _backPages.isNotEmpty
-                    ? () => _historyMove(_backPages, _forwardPages) : null,
+                onPressed: _ready && widget.tab.canGoBack
+                    ? () => _historyMove(backward: true) : null,
                 compact: compact,
               ),
               ActionButtonData.simple(
                 icon: Icons.arrow_forward,
                 tooltip: 'התקדם למיקום הבא',
-                onPressed: _ready && _forwardPages.isNotEmpty
-                    ? () => _historyMove(_forwardPages, _backPages) : null,
+                onPressed: _ready && widget.tab.canGoForward
+                    ? () => _historyMove(backward: false) : null,
                 compact: compact,
               ),
               ActionButtonData.simple(
@@ -773,6 +796,16 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
 
   @override
   Widget build(BuildContext context) {
+    return Focus(
+      focusNode: _readerFocus,
+      autofocus: _active,
+      canRequestFocus: _active,
+      onKeyEvent: _onReaderKey,
+      child: _buildReader(context),
+    );
+  }
+
+  Widget _buildReader(BuildContext context) {
     return Scaffold(
       backgroundColor: AppSurfaces.readerBackground(context),
       body: AppTopBarLayout(
@@ -833,7 +866,13 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
                         ),
                       ],
                     ),
-                    mainContent: Stack(
+                    mainContent: Listener(
+                      onPointerDown: (_) {
+                        if (_active && !_readerFocus.hasPrimaryFocus) {
+                          _readerFocus.requestFocus();
+                        }
+                      },
+                      child: Stack(
                     children: [
                       Positioned.fill(
                         child: LayoutBuilder(
@@ -923,6 +962,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
                           ),
                         ),
                     ],
+                    ),
                     ),
                   ),
           ),

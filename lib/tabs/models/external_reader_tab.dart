@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:otzaria/book_common/models/reading_history_stacks.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/external_reader/external_reader_layout.dart';
 import 'package:otzaria/tabs/models/tab.dart';
@@ -14,6 +15,50 @@ class ExternalReaderTab extends OpenedTab {
   bool fitWidth;
   double zoom;
   ExternalScrollAnchor? scrollAnchor;
+  final _back = <int>[];
+  final _forward = <int>[];
+
+  bool get canGoBack => _back.isNotEmpty;
+  bool get canGoForward => _forward.isNotEmpty;
+
+  void rememberNavigation() {
+    _push(_back, pageNumber);
+    _forward.clear();
+  }
+
+  int? takePreviousPage(int count) => _travel(_back, _forward, count);
+  int? takeNextPage(int count) => _travel(_forward, _back, count);
+
+  int? _travel(List<int> from, List<int> to, int count) {
+    while (from.isNotEmpty) {
+      final target = from.removeLast();
+      if (target == pageNumber || target > count) continue;
+      _push(to, pageNumber);
+      return target;
+    }
+    return null;
+  }
+
+  static void _push(List<int> stack, int page) {
+    if (stack.lastOrNull == page) return;
+    if (stack.length >= 50) stack.removeAt(0);
+    stack.add(page);
+  }
+
+  Map<String, Object>? navigationHistoryToJson() => encodeReadingHistory(
+    back: _back, forward: _forward, at: () => pageNumber,
+    encode: (page) => page,
+  );
+
+  void restoreNavigationHistory(Object? json, {bool asNewJump = false}) {
+    final stacks = decodeReadingHistory<int>(
+      json, (value) => value is int && value > 0 && value <= 100000 ? value : null,
+      asNewJump: asNewJump,
+    );
+    if (stacks == null) return;
+    _back..clear()..addAll(stacks.back);
+    _forward..clear()..addAll(stacks.forward);
+  }
 
   /// Runtime-only evidence that the reader opened while visible.
   bool wasRead = false;
@@ -53,6 +98,7 @@ class ExternalReaderTab extends OpenedTab {
     );
     tab.title = json['title'] as String? ?? tab.request.title;
     tab.historySlot = json['historySlot'] as String?;
+    tab.restoreNavigationHistory(json['navigationHistory']);
     return tab;
   }
 
@@ -70,6 +116,7 @@ class ExternalReaderTab extends OpenedTab {
     'fitWidth': fitWidth,
     'zoom': zoom,
     if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
+    if (navigationHistoryToJson() case final history?) 'navigationHistory': history,
     'isPinned': isPinned,
     if (historySlot != null) 'historySlot': historySlot,
   };

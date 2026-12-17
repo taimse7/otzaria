@@ -182,6 +182,36 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() => Settings.init(cacheProvider: MemorySettingsCache()));
 
+  test('external navigation uses bounded shared history and survives clone', () {
+    final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
+    for (var page = 2; page <= 80; page++) {
+      tab.rememberNavigation();
+      tab.pageNumber = page;
+    }
+    final json = tab.navigationHistoryToJson()!;
+    expect(json['back'], hasLength(20));
+    final restored = tab.clone();
+    expect(restored.takePreviousPage(100), 79);
+    restored.pageNumber = 79;
+    expect(restored.takeNextPage(100), 80);
+    restored.pageNumber = 80;
+    expect(restored.takePreviousPage(100), 79);
+    restored.pageNumber = 79;
+    restored.rememberNavigation();
+    restored.pageNumber = 4;
+    expect(restored.canGoForward, isFalse);
+    expect(restored.takePreviousPage(100), 79);
+    restored.restoreNavigationHistory({
+      'back': [0, -1, '2', 100001, 3, 90],
+      'forward': [5],
+      'at': 4,
+    });
+    expect(restored.takePreviousPage(10), 3);
+    restored.restoreNavigationHistory(json, asNewJump: true);
+    expect(restored.takePreviousPage(100), 80);
+    expect(restored.canGoForward, isTrue);
+  });
+
   test('native tab retains title and position, without a runtime document', () {
     final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101))
       ..pageNumber = 3

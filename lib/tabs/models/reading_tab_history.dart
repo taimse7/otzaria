@@ -1,3 +1,4 @@
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/pdf_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
 import 'package:otzaria/tabs/models/text_tab.dart';
@@ -7,6 +8,7 @@ Map<String, Object>? readingTabNavigationHistory(OpenedTab tab) =>
     switch (tab) {
       TextBookTab() => tab.lines.historyToJson(),
       PdfBookTab() => tab.navigationHistoryToJson(),
+      ExternalReaderTab() => tab.navigationHistoryToJson(),
       _ => null,
     };
 
@@ -22,6 +24,8 @@ void restoreReadingTabNavigationHistory(
       tab.lines.restoreHistory(json, asNewJump: asNewJump);
     case PdfBookTab():
       tab.navigationHistory.restore(json, asNewJump: asNewJump);
+    case ExternalReaderTab():
+      tab.restoreNavigationHistory(json, asNewJump: asNewJump);
     default:
   }
 }
