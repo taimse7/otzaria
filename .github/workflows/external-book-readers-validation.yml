@@ -92,6 +92,7 @@ jobs:
           lib/pdf_book/view/pdf_page_number_display.dart
           test/pdf_book/pdf_page_number_display_test.dart
           lib/tabs/models/external_reader_tab.dart
+          lib/tabs/models/reading_tab_history.dart
           lib/bookmarks/bloc/bookmark_bloc.dart
           lib/bookmarks/view/bookmark_screen.dart
           lib/bookmarks/view/book_bookmarks_action.dart

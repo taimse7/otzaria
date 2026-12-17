@@ -416,7 +416,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   }
 
   KeyEventResult _onReaderKey(FocusNode node, KeyEvent event) {
-    if (!_active || !_ready || _printOpen || ShortcutHelper.isEditingText) {
+    if (event is! KeyDownEvent || !_active || !_ready || _printOpen ||
+        ShortcutHelper.isEditingText) {
       return KeyEventResult.ignored;
     }
     final actions = <String, VoidCallback>{

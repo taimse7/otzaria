@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:otzaria/tabs/models/reading_tab_history.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/external_reader/external_direct_print_source.dart';
@@ -188,7 +190,7 @@ void main() {
       tab.rememberNavigation();
       tab.pageNumber = page;
     }
-    final json = tab.navigationHistoryToJson()!;
+    final json = readingTabNavigationHistory(tab)!;
     expect(json['back'], hasLength(20));
     final restored = tab.clone();
     expect(restored.takePreviousPage(100), 79);
@@ -207,7 +209,7 @@ void main() {
       'at': 4,
     });
     expect(restored.takePreviousPage(10), 3);
-    restored.restoreNavigationHistory(json, asNewJump: true);
+    restoreReadingTabNavigationHistory(restored, json, asNewJump: true);
     expect(restored.takePreviousPage(100), 80);
     expect(restored.canGoForward, isTrue);
   });
@@ -540,6 +542,35 @@ void main() {
     await rejected;
     await close;
     expect(document.closes, 1);
+  });
+
+  testWidgets('external reader uses configured previous-location shortcut', (tester) async {
+    final reader = _Reader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 600);
+    addTearDown(tester.view.reset);
+    addTearDown(registry.dispose);
+    await tester.pumpWidget(MaterialApp(home: Directionality(
+      textDirection: TextDirection.rtl,
+      child: ExternalReaderScreen(tab: tab, registry: registry),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('הבא'));
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 2);
+    await tester.tap(find.byType(RawImage).first);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 1);
+    expect(tab.canGoForward, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets('native screen renders one page and navigates without PDF', (tester) async {
