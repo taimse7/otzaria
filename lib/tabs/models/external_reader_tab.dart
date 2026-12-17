@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:otzaria/book_common/models/reading_history_stacks.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/external_reader/external_reader_layout.dart';
@@ -17,6 +18,25 @@ class ExternalReaderTab extends OpenedTab {
   ExternalScrollAnchor? scrollAnchor;
   final _back = <int>[];
   final _forward = <int>[];
+  final _pageNavigationRequests = ValueNotifier<int>(0);
+
+  /// בקשת ניווט חיצונית — למשל מסימניה — גם כשהטאב כבר מוצג.
+  ValueListenable<int> get pageNavigationRequests => _pageNavigationRequests;
+
+  void requestPageNavigation(int page) {
+    if (page < 1) throw ArgumentError.value(page);
+    if (page == pageNumber) return;
+    rememberNavigation();
+    pageNumber = page;
+    scrollAnchor = null;
+    _pageNavigationRequests.value++;
+  }
+
+  @override
+  void dispose() {
+    _pageNavigationRequests.dispose();
+    super.dispose();
+  }
 
   bool get canGoBack => _back.isNotEmpty;
   bool get canGoForward => _forward.isNotEmpty;
@@ -52,7 +72,10 @@ class ExternalReaderTab extends OpenedTab {
 
   void restoreNavigationHistory(Object? json, {bool asNewJump = false}) {
     final stacks = decodeReadingHistory<int>(
-      json, (value) => value is int && value > 0 && value <= 100000 ? value : null,
+      json,
+      (value) => value is int && value > 0 && value <= ExternalPageSession.maxPageCount
+          ? value
+          : null,
       asNewJump: asNewJump,
     );
     if (stacks == null) return;
@@ -118,7 +141,7 @@ class ExternalReaderTab extends OpenedTab {
     if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
     if (navigationHistoryToJson() case final history?) 'navigationHistory': history,
     'isPinned': isPinned,
-    if (historySlot != null) 'historySlot': historySlot,
+    'historySlot': ?historySlot,
   };
 }
 

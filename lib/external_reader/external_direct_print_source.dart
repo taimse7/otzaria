@@ -50,12 +50,15 @@ final class ExternalDirectPrintSource implements DirectPrintSource {
     try {
       final metadata = await session.withPrintDocument((document) async {
         final count = document.pageCount;
-        if (count < 1 || count > 100000) {
+        if (count < 1 || count > ExternalPageSession.maxPageCount) {
           throw const FormatException('Invalid print page count');
         }
         final size = document is ExternalLazyPageDocument
             ? (document as ExternalLazyPageDocument).estimatedPageSize
             : document.pageSize(1);
+        if (!validExternalPageSize(size)) {
+          throw const FormatException('Invalid print geometry');
+        }
         return (count, size);
       });
       _validate();

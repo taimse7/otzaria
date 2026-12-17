@@ -105,7 +105,7 @@ class ExternalRasterWindow extends ChangeNotifier {
     final next = {
       for (final page in pages) page: maxEdges?[page] ?? rasterEdge,
     };
-    if (next.length > maxPages ||
+    if (pages.length > maxPages || next.length != pages.length ||
         next.entries.any((entry) =>
             entry.key < 1 || entry.value < 1 || entry.value > rasterEdge) ||
         prefetch.length > maxPrefetchPages ||

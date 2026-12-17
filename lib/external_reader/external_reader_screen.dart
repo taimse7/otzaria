@@ -109,6 +109,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   void initState() {
     super.initState();
     _registry.addListener(_registryChanged);
+    widget.tab.pageNavigationRequests.addListener(_externalNavigationRequested);
     _navigationTabs = TabController(length: 2, vsync: this)
       ..addListener(_navigationTabChanged);
     final zoom = widget.tab.zoom;
@@ -147,6 +148,10 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   @override
   void didUpdateWidget(covariant ExternalReaderScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.tab, widget.tab)) {
+      oldWidget.tab.pageNavigationRequests.removeListener(_externalNavigationRequested);
+      widget.tab.pageNavigationRequests.addListener(_externalNavigationRequested);
+    }
     final oldRegistry = oldWidget.registry ?? ExternalPageReaderRegistry.instance;
     if (!identical(oldRegistry, _registry)) {
       oldRegistry.removeListener(_registryChanged);
@@ -369,6 +374,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   @override
   void dispose() {
     _registry.removeListener(_registryChanged);
+    widget.tab.pageNavigationRequests.removeListener(_externalNavigationRequested);
     _readerFocus.dispose();
     ReaderPrintDelegate.unregister(widget.tab, _printAction);
     _zoomTimer?.cancel();
@@ -386,6 +392,17 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   }
 
   bool get _ready => !_busy && _pageCount != null && _session?.isClosed == false;
+
+  void _externalNavigationRequested() {
+    if (!mounted) return;
+    final count = _pageCount;
+    setState(() {
+      if (_ready && count != null) {
+        widget.tab.pageNumber = widget.tab.pageNumber.clamp(1, count);
+      }
+    });
+    _requestSpread();
+  }
 
   void _navigate(int page, {bool recordHistory = true}) {
     final count = _pageCount;

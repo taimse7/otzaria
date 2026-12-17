@@ -1050,6 +1050,15 @@ class TabsBloc extends Bloc<TabsEvent, TabsState> {
     required OpenedTab existingTab,
     required OpenedTab incomingTab,
   }) async {
+    if (incomingTab is ExternalReaderTab) {
+      final target = leafPanes(existingTab)
+          .whereType<ExternalReaderTab>()
+          .where((tab) => _isSameBook(tab, incomingTab))
+          .firstOrNull;
+      target?.requestPageNavigation(incomingTab.pageNumber);
+      return;
+    }
+
     if (incomingTab is PdfBookTab) {
       final targetPdf = _resolvePdfBookTab(existingTab, incomingTab);
       if (targetPdf == null) return;

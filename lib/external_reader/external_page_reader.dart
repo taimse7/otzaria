@@ -158,6 +158,11 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
   final _releases = <(String, String), Future<void>>{};
   final _retirements = <(String, String), Future<void>>{};
 
+  bool _isBlocked((String, String) key) =>
+      _releases.containsKey(key) ||
+      _retirements.containsKey(key) ||
+      (_sessions[key]?.any((session) => session._closeFailed) ?? false);
+
   void register({
     required String readerId,
     required String provider,
@@ -271,10 +276,14 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
     final key = (readerId, request.provider);
     final registration = _readers[key];
     final reader = registration?.reader;
-    if (registration == null || reader is! ExternalLocalPageReader) return false;
+    if (registration == null || reader is! ExternalLocalPageReader ||
+        _isBlocked(key)) {
+      return false;
+    }
     try {
       final available = await reader.isLocallyAvailable(request);
-      return available && identical(_readers[key]?.token, registration.token);
+      return available && !_isBlocked(key) &&
+          identical(_readers[key]?.token, registration.token);
     } on Exception {
       return false;
     }
@@ -286,7 +295,7 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
   ) {
     final key = (readerId, request.provider);
     final reader = _readers[key]?.reader;
-    if (reader == null || _releases.containsKey(key)) {
+    if (reader == null || _isBlocked(key)) {
       return null;
     }
     final session = ExternalPageSession._tracked(
@@ -319,6 +328,10 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
     }
     final completion = Completer<void>();
     _releases[key] = completion.future;
+    final registration = _readers[key];
+    if (registration != null) {
+      _readers[key] = (reader: registration.reader, token: Object());
+    }
     unawaited(_releaseSessions(key, completion));
     return completion.future;
   }
@@ -334,7 +347,7 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
       ];
       // Sessions are marked closed synchronously. Existing views can clear
       // rasters and present retry without deleting their tab or history.
-      if (sessions.isNotEmpty) {
+      if (sessions.isNotEmpty || _readers.containsKey(key)) {
         notifyListeners();
       }
       await Future.wait<void>(closes);
@@ -356,10 +369,12 @@ class ExternalPageSession {
   ExternalPageSession._tracked(this._reader, this.request, this._onClosed);
 
   static const int maxRasterEdge = 2048;
+  static const int maxPageCount = 100000;
   final ExternalPageReader _reader;
   final ExternalReaderRequest request;
   final void Function(ExternalPageSession)? _onClosed;
   Future<ExternalPageDocument>? _opening;
+  int? _pageCount;
   Future<ui.Image>? _rendering;
   Future<void>? _printOperation;
   bool _supportsPrinting = false;
@@ -367,29 +382,34 @@ class ExternalPageSession {
   Future<void>? _closing;
   final _measured = <int, ui.Size>{};
   bool _closed = false;
+  bool _closeFailed = false;
   bool get isClosed => _closed;
 
   /// Exact geometry of a previously measured lazy page; no source access.
   ui.Size? measuredPageSize(int page) => _closed ? null : _measured[page];
 
-  Future<ExternalPageDocument> _open() {
+  Future<ExternalPageDocument> _open() async {
     if (_closed) throw StateError('Reader session is closed');
-    return _opening ??= Future<ExternalPageDocument>.sync(
+    // Keep the raw open future so close retains ownership even if metadata fails.
+    final document = await (_opening ??= Future<ExternalPageDocument>.sync(
       () => _reader.open(request),
-    ).then((document) async {
-      if (document.pageCount < 1) {
-        await document.close();
-        throw const FormatException('Empty external document');
+    ));
+    if (_closed) throw StateError('Reader session is closed');
+    if (_pageCount == null) {
+      final count = document.pageCount;
+      if (count < 1 || count > maxPageCount) {
+        throw const FormatException('Unsupported external page count');
       }
+      _pageCount = count;
       _supportsPrinting = document is ExternalPrintablePageDocument;
-      return document;
-    });
+    }
+    return document;
   }
 
   Future<int> pageCount() async {
-    final document = await _open();
+    await _open();
     if (_closed) throw StateError('Reader session is closed');
-    return document.pageCount;
+    return _pageCount!;
   }
 
   /// Lazy sources supply an initial layout without reading every page.
@@ -402,9 +422,9 @@ class ExternalPageSession {
     if (document is! ExternalLazyPageDocument) {
       return pageSizes();
     }
-    final count = document.pageCount;
+    final count = _pageCount!;
     final estimate = document.estimatedPageSize;
-    if (count < 1 || count > 100000 || !validExternalPageSize(estimate)) {
+    if (!validExternalPageSize(estimate)) {
       throw const FormatException('Invalid external page layout estimate');
     }
     return List<ui.Size>.unmodifiable(List<ui.Size>.filled(count, estimate));
@@ -416,10 +436,7 @@ class ExternalPageSession {
     if (document is ExternalLazyPageDocument) {
       throw StateError('Lazy document requires viewport geometry');
     }
-    final count = document.pageCount;
-    if (count < 1 || count > 100000) {
-      throw const FormatException('Unsupported external page count');
-    }
+    final count = _pageCount!;
     return List<ui.Size>.unmodifiable(
       List.generate(count, (index) {
         final size = document.pageSize(index + 1);
@@ -459,8 +476,9 @@ class ExternalPageSession {
   ) async {
     final document = await _open();
     if (_closed) throw StateError('Reader session is closed');
-    if (pageNumber > document.pageCount) {
-      throw RangeError.range(pageNumber, 1, document.pageCount);
+    final count = _pageCount!;
+    if (pageNumber > count) {
+      throw RangeError.range(pageNumber, 1, count);
     }
     if (document is ExternalLazyPageDocument) {
       final size = _measured[pageNumber] ?? await document.measurePage(pageNumber);
@@ -512,6 +530,9 @@ class ExternalPageSession {
     _measured.clear();
     return _closing ??= _close().then<void>((_) {
       _onClosed?.call(this);
+    }, onError: (Object error, StackTrace stack) {
+      _closeFailed = true;
+      Error.throwWithStackTrace(error, stack);
     });
   }
 

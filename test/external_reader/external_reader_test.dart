@@ -21,6 +21,10 @@ import 'package:otzaria/tabs/view/recent_books_empty_state.dart';
 import 'package:otzaria/navigation/view/tab_visuals.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
+import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
+import 'package:otzaria/tabs/bloc/tabs_event.dart';
+import 'package:otzaria/tabs/models/combined_tab.dart';
+import 'package:otzaria/tabs/tabs_repository.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
 import 'package:otzaria/widgets/navigation/nav_side_panel.dart';
 import 'package:otzaria/widgets/navigation/book_view_fit_action.dart';
@@ -60,13 +64,17 @@ class _Document implements ExternalPageDocument {
   final renders = <int>[];
   final edges = <int>[];
   final metrics = <int>[];
+  int pageCountReads = 0;
   int closes = 0;
   Completer<ui.Image>? pending;
   Completer<void>? pendingClose;
   bool failClose = false;
 
   @override
-  int get pageCount => count;
+  int get pageCount {
+    pageCountReads++;
+    return count;
+  }
 
   @override
   ui.Size pageSize(int pageNumber) {
@@ -96,7 +104,7 @@ class _Document implements ExternalPageDocument {
 }
 
 class _PrintableDocument extends _Document implements ExternalPrintablePageDocument {
-  _PrintableDocument() : super(count: 5, size: const ui.Size(600, 800));
+  _PrintableDocument({required super.size}) : super(count: 5);
   final entered = Completer<void>();
   final finish = Completer<void>();
 
@@ -114,10 +122,12 @@ class _PrintableDocument extends _Document implements ExternalPrintablePageDocum
 }
 
 class _PrintableReader implements ExternalPageReader {
+  _PrintableReader({this.size = const ui.Size(600, 800)});
+  final ui.Size size;
   final documents = <_PrintableDocument>[];
   @override
   Future<ExternalPageDocument> open(ExternalReaderRequest request) async {
-    final document = _PrintableDocument();
+    final document = _PrintableDocument(size: size);
     documents.add(document);
     return document;
   }
@@ -161,10 +171,10 @@ class _LazyDocument extends _Document implements ExternalLazyPageDocument {
   }
 }
 
-class _LazyReader implements ExternalPageReader {
-  _LazyReader(this.document);
+class _FixedReader implements ExternalPageReader {
+  _FixedReader(this.document);
 
-  final _LazyDocument document;
+  final ExternalPageDocument document;
 
   @override
   Future<ExternalPageDocument> open(ExternalReaderRequest request) async =>
@@ -178,6 +188,37 @@ class _LocalReader extends _Reader implements ExternalLocalPageReader {
 
   @override
   Future<bool> isLocallyAvailable(ExternalReaderRequest request) => probe(request);
+}
+
+class _PendingReader implements ExternalPageReader {
+  final opened = Completer<ExternalPageDocument>();
+
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) => opened.future;
+}
+
+class _BrokenMetadataDocument extends _Document {
+  _BrokenMetadataDocument() : super(count: 1, size: const ui.Size(600, 800));
+
+  @override
+  int get pageCount => throw StateError('Synthetic metadata failure');
+}
+
+class _MemoryTabsRepository extends TabsRepository {
+  @override
+  List<OpenedTab> loadTabs({bool newRuntime = false}) => const [];
+
+  @override
+  int loadCurrentTabIndex() => 0;
+
+  @override
+  Future<void> saveTabs(List<OpenedTab> tabs, int currentTabIndex) async {}
+
+  @override
+  Future<void> saveCurrentTabIndex(
+    List<OpenedTab> tabs,
+    int currentTabIndex,
+  ) async {}
 }
 
 void main() {
@@ -212,6 +253,69 @@ void main() {
     restoreReadingTabNavigationHistory(restored, json, asNewJump: true);
     expect(restored.takePreviousPage(100), 80);
     expect(restored.canGoForward, isTrue);
+  });
+
+  for (final split in [false, true]) {
+    test('explicit bookmark navigates an existing external reader (split=$split)', () async {
+      final bloc = TabsBloc(
+        repository: _MemoryTabsRepository(),
+        disposeDelay: Duration.zero,
+      );
+      addTearDown(() async {
+        await bloc.close();
+        await Future<void>.delayed(Duration.zero);
+      });
+      final tab = ExternalReaderTab(
+        readerId: 'test.reader', request: request(101), pageNumber: 3,
+        scrollAnchor: (page: 3, fraction: 0.5),
+      );
+      final other = ExternalReaderTab(readerId: 'test.reader', request: request(202));
+      final top = split ? CombinedTab(rightTab: other, leftTab: tab) : tab;
+      final unrelated = ExternalReaderTab(readerId: 'other.reader', request: request(101));
+      final ready = bloc.stream.firstWhere((state) => state.tabs.length == 2);
+      bloc.add(ReplaceAllTabs([top, unrelated], 1));
+      await ready;
+      var requests = 0;
+      tab.pageNavigationRequests.addListener(() => requests++);
+      final focused = bloc.stream.firstWhere((state) => state.currentTabIndex == 0);
+      bloc.add(OpenOrFocusTab(
+        ExternalReaderTab(readerId: 'test.reader', request: request(101), pageNumber: 8),
+        navigateToPositionIfReused: true,
+      ));
+      await focused;
+      expect(bloc.state.tabs, [top, unrelated]);
+      if (split) expect(bloc.state.activePane, same(tab));
+      expect(tab.pageNumber, 8);
+      expect(tab.scrollAnchor, isNull);
+      expect(requests, 1);
+      expect(tab.takePreviousPage(10), 3);
+      expect(unrelated.pageNumber, 1);
+      if (!split) other.dispose();
+    });
+  }
+
+  testWidgets('explicit external navigation updates the live viewport without reopening', (tester) async {
+    final reader = _Reader(count: 12);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 600);
+    addTearDown(tester.view.reset);
+    addTearDown(registry.dispose);
+    addTearDown(tab.dispose);
+    await tester.pumpWidget(MaterialApp(home: ExternalReaderScreen(tab: tab, registry: registry)));
+    await tester.pumpAndSettle();
+    tab.requestPageNavigation(8);
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 8);
+    expect(reader.documents.single.renders, contains(8));
+    expect(reader.requests, hasLength(1));
+    expect(tab.canGoBack, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
   });
 
   test('native tab retains title and position, without a runtime document', () {
@@ -308,6 +412,7 @@ void main() {
     final image = await first.renderPage(2);
     image.dispose();
     expect(reader.documents[0].renders, [2]);
+    expect(reader.documents[0].pageCountReads, 1);
     expect(reader.documents[1].renders, isEmpty);
     await expectLater(first.renderPage(4), throwsRangeError);
     await expectLater(first.renderPage(1, maxEdge: 4096), throwsArgumentError);
@@ -355,6 +460,71 @@ void main() {
     await resumed.close();
     await unrelated.close();
     registry.dispose();
+  });
+
+  test('release during open closes the acquired document without reading metadata', () async {
+    final reader = _PendingReader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader);
+    addTearDown(registry.dispose);
+    final session = registry.createSession('local', request(101))!;
+    final rejected = expectLater(session.pageCount(), throwsStateError);
+    final released = registry.releaseSessions(readerId: 'local', provider: 'otzar');
+    expect(session.isClosed, isTrue);
+    expect(registry.createSession('local', request(202)), isNull);
+    final document = _Document(count: 3, size: const ui.Size(600, 800));
+    reader.opened.complete(document);
+    await rejected;
+    await released;
+    expect(document.closes, 1);
+    expect(document.renders, isEmpty);
+    expect(document.metrics, isEmpty);
+    expect(document.pageCountReads, 0);
+  });
+
+  test('malformed document ownership survives metadata rejection and failed close', () async {
+    final document = _BrokenMetadataDocument()..failClose = true;
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: _FixedReader(document));
+    addTearDown(registry.dispose);
+    final session = registry.createSession('local', request(101))!;
+    await expectLater(session.pageCount(), throwsStateError);
+    expect(document.closes, 0);
+    await expectLater(session.close(), throwsStateError);
+    expect(document.closes, 1);
+    expect(registry.createSession('local', request(202)), isNull);
+    await expectLater(
+      registry.releaseSessions(readerId: 'local', provider: 'otzar'),
+      throwsStateError,
+    );
+    expect(document.closes, 1);
+  });
+
+  for (final count in [0, ExternalPageSession.maxPageCount + 1]) {
+    test('invalid page count ($count) never renders and closes once', () async {
+      final reader = _Reader(count: count);
+      final session = ExternalPageSession(reader, request(101));
+      await expectLater(session.pageCount(), throwsFormatException);
+      await expectLater(session.renderPage(1), throwsFormatException);
+      expect(reader.documents.single.renders, isEmpty);
+      await session.close();
+      await session.close();
+      expect(reader.documents.single.closes, 1);
+    });
+  }
+
+  test('release invalidates old availability results even after drain completes', () async {
+    final pending = Completer<bool>();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: _LocalReader((_) => pending.future));
+    addTearDown(registry.dispose);
+    final oldRevision = registry.storageRevision('local', 'otzar');
+    final availability = registry.isLocallyAvailable('local', request(101));
+    await registry.releaseSessions(readerId: 'local', provider: 'otzar');
+    pending.complete(true);
+    expect(await availability, isFalse);
+    expect(registry.storageRevision('local', 'otzar'), isNot(same(oldRevision)));
+    expect(await registry.isLocallyAvailable('local', request(101)), isTrue);
   });
 
   test('failed session close prevents a successful release on repeat', () async {
@@ -448,6 +618,22 @@ void main() {
     await rejected;
     await released;
     expect(reader.documents.map((doc) => doc.closes), [1, 1, 1]);
+  });
+
+  test('print preview rejects invalid initial geometry and drains its independent document', () async {
+    final reader = _PrintableReader(size: ui.Size.zero);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'print', provider: 'otzar', reader: reader);
+    addTearDown(registry.dispose);
+    final anchor = registry.createSession('print', request(101))!;
+    await anchor.pageCount();
+    final source = ExternalDirectPrintSource(
+      registry: registry, readerId: 'print', request: request(101), anchor: anchor,
+    );
+    await expectLater(source.openPreview(), throwsFormatException);
+    expect(reader.documents.map((doc) => doc.closes), [0, 1]);
+    expect(reader.documents.last.renders, isEmpty);
+    await anchor.close();
   });
 
   test('registration is provider-specific and cannot be silently replaced', () {
@@ -856,6 +1042,16 @@ void main() {
     expect(externalRasterEdge(ui.Size.zero, 1), 512);
   });
 
+  test('duplicate viewport page entries are rejected before rendering', () {
+    final reader = _Reader();
+    final session = ExternalPageSession(reader, request(101));
+    final window = ExternalRasterWindow(session);
+    addTearDown(window.dispose);
+    addTearDown(session.close);
+    expect(() => window.show([1, 1]), throwsArgumentError);
+    expect(reader.requests, isEmpty);
+  });
+
   testWidgets('raster upgrades retain prior image and reuse higher buckets', (tester) async {
     final reader = _Reader();
     final session = ExternalPageSession(reader, request(101));
@@ -963,7 +1159,7 @@ void main() {
 
   test('lazy geometry reads only demanded pages and caches exact dimensions', () async {
     final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
-    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
     final sizes = await session.initialPageSizes();
     expect(sizes.length, 1000);
     expect(sizes[730], const ui.Size(600, 800));
@@ -986,7 +1182,7 @@ void main() {
 
   test('closing during lazy geometry waits and prevents stale rendering', () async {
     final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
-    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
     await session.initialPageSizes();
     final gate = Completer<ui.Size>();
     doc.pendingMeasure = gate;
@@ -1006,7 +1202,7 @@ void main() {
 
   test('invalid lazy geometry cannot reach rasterization', () async {
     final doc = _LazyDocument(count: 10, size: ui.Size.zero);
-    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
     await session.initialPageSizes();
     await expectLater(session.renderPage(1), throwsFormatException);
     expect(doc.renders, isEmpty);
@@ -1020,7 +1216,7 @@ void main() {
     addTearDown(tester.view.reset);
     final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
     final registry = ExternalPageReaderRegistry()
-      ..register(readerId: 'lazy', provider: 'otzar', reader: _LazyReader(doc));
+      ..register(readerId: 'lazy', provider: 'otzar', reader: _FixedReader(doc));
     final tab = ExternalReaderTab(
       readerId: 'lazy', request: request(101), pageNumber: 731,
     );
@@ -1087,7 +1283,7 @@ void main() {
 
   testWidgets('prefetch waits, reuses raster and promotes exact geometry', (tester) async {
     final doc = _LazyDocument(count: 20, size: const ui.Size(800, 600));
-    final session = ExternalPageSession(_LazyReader(doc), request(101));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
     await session.initialPageSizes();
     final published = <int, ui.Size>{};
     final window = ExternalRasterWindow(session,
