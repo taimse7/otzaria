@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/bookmarks/bloc/bookmark_bloc.dart';
 import 'package:otzaria/bookmarks/bloc/bookmark_state.dart';
 import 'package:otzaria/bookmarks/models/bookmark.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/bookmarks/models/bookmark_group.dart';
 import 'package:otzaria/bookmarks/view/bookmark_screen.dart';
 import 'package:otzaria/models/books.dart';
@@ -158,6 +161,54 @@ void main() {
 
   setUpAll(() async {
     await Settings.init(cacheProvider: MemorySettingsCache());
+  });
+
+  testWidgets('external book filter keeps reader and provider identity', (tester) async {
+    ExternalReaderTab tab(String readerId, String provider, String title) =>
+        ExternalReaderTab(
+          readerId: readerId,
+          request: ExternalReaderRequest(
+            provider: provider, catalogId: '42',
+            bookUid: 'ext:$provider:42', title: title,
+          ),
+          pageNumber: 9,
+        );
+    final selected = externalBookmarkFromTab(tab('reader1', 'otzar', 'Local selected'));
+    final otherReader = externalBookmarkFromTab(tab('reader2', 'otzar', 'Other reader'));
+    final otherProvider = externalBookmarkFromTab(tab('reader1', 'hebrewbooks', 'Other provider'));
+    final ordinary = Bookmark(ref: 'Ordinary book', book: TextBook(title: 'Ordinary book', id: 42, filePath: '/fake/ordinary.txt'), index: 9);
+    final bloc = _StubBookmarkBloc([selected, otherReader, otherProvider, ordinary]);
+    final tabsBloc = _CapturingTabsBloc();
+    final navBloc = _StubNavigationBloc();
+    addTearDown(() async {
+      await bloc.close();
+      await tabsBloc.close();
+      await navBloc.close();
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: MultiBlocProvider(
+        providers: [
+          BlocProvider<BookmarkBloc>.value(value: bloc),
+          BlocProvider<TabsBloc>.value(value: tabsBloc),
+          BlocProvider<NavigationBloc>.value(value: navBloc),
+        ],
+        child: Scaffold(body: BookmarkView(
+          bookFilter: selected.book, readingBookKey: selected.readingBookKey,
+        )),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('Local selected'), findsOneWidget);
+    expect(find.text('Other reader'), findsNothing);
+    expect(find.text('Other provider'), findsNothing);
+    expect(find.text('Ordinary book'), findsNothing);
+    await tester.tap(find.text('Local selected'));
+    await tester.pump();
+    final event = tabsBloc.captured.single as OpenOrFocusTab;
+    final opened = event.tab as ExternalReaderTab;
+    expect(opened.readerId, 'reader1');
+    expect(opened.request.provider, 'otzar');
+    expect(opened.pageNumber, 9);
   });
 
   group('BookmarkView — פתיחת Tab לפי targetKind', () {

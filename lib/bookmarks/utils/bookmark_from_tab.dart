@@ -46,6 +46,7 @@ ExternalLibraryBook externalBookFromTab(ExternalReaderTab tab) {
 Bookmark externalBookmarkFromTab(
   ExternalReaderTab tab, {
   String? workspaceName,
+  DateTime? createdAt,
 }) => Bookmark(
   ref: '${tab.title} עמוד ${tab.pageNumber}',
   book: externalBookFromTab(tab),
@@ -53,7 +54,7 @@ Bookmark externalBookmarkFromTab(
   workspaceName: workspaceName,
   historySlot: tab.historySlot,
   externalReader: ExternalReaderHistory.fromTab(tab),
-  createdAt: DateTime.now(),
+  createdAt: createdAt,
 );
 
 /// בונה סימניה מטאב קריאה (טקסט/PDF/מפרשים) במיקומו הנוכחי.

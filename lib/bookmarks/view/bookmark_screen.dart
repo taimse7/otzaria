@@ -394,9 +394,11 @@ class _BookmarkViewState extends State<BookmarkView> {
     // הודעת ההצלחה תוצג רק אם באמת נמחקה סימניה - בלי זה היה
     // ייתכן שתוצג "סימניות הספר נמחקו" גם כשלא היו לספר סימניות
     // (לחיצת כפתור בעת מצב ריק).
-    if (bloc.clearBookmarksForReadingKey(
-      widget.readingBookKey ?? bookIdentity(bookFilter),
-    )) {
+    final readingKey = widget.readingBookKey;
+    final cleared = readingKey == null
+        ? bloc.clearBookmarksForBook(bookFilter)
+        : bloc.clearBookmarksForReadingKey(readingKey);
+    if (cleared) {
       UiSnack.show(NotesMessages.bookBookmarksDeleted);
     }
   }

@@ -451,7 +451,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   Future<void> _addBookmark() async {
     if (!_ready || !_active) return;
     final bloc = context.read<BookmarkBloc>();
-    final bookmark = externalBookmarkFromTab(widget.tab);
+    final bookmark = externalBookmarkFromTab(widget.tab, createdAt: DateTime.now());
     if (bloc.state.bookmarks.any(
       (item) => item.bookmarkIdentity == bookmark.bookmarkIdentity,
     )) {
