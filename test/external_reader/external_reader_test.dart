@@ -4,6 +4,9 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_direct_print_source.dart';
+import 'package:otzaria/printing/direct_print_source.dart';
+import 'package:otzaria/printing/pdf_export_cancellation.dart';
 import 'package:otzaria/external_reader/external_reader_screen.dart';
 import 'package:otzaria/external_reader/external_reader_layout.dart';
 import 'package:otzaria/external_reader/external_raster_window.dart';
@@ -87,6 +90,34 @@ class _Document implements ExternalPageDocument {
     if (failClose) {
       throw StateError('Synthetic native close failure');
     }
+  }
+}
+
+class _PrintableDocument extends _Document implements ExternalPrintablePageDocument {
+  _PrintableDocument() : super(count: 5, size: const ui.Size(600, 800));
+  final entered = Completer<void>();
+  final finish = Completer<void>();
+
+  @override
+  Future<void> writePdfRange({
+    required int startPage,
+    required int endPage,
+    required DirectPrintQuality quality,
+    required String outputPath,
+    required PdfExportCancellationToken cancellation,
+  }) async {
+    entered.complete();
+    await finish.future;
+  }
+}
+
+class _PrintableReader implements ExternalPageReader {
+  final documents = <_PrintableDocument>[];
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) async {
+    final document = _PrintableDocument();
+    documents.add(document);
+    return document;
   }
 }
 
@@ -348,6 +379,43 @@ void main() {
     expect(reader.documents.map((document) => document.closes), [1, 1]);
     expect(tester.takeException(), isNull);
     registry.dispose();
+  });
+
+  test('external print uses independent sessions and release drains export', () async {
+    final reader = _PrintableReader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'print', provider: 'otzar', reader: reader);
+    addTearDown(registry.dispose);
+    final anchor = registry.createSession('print', request(101))!;
+    expect(await anchor.pageCount(), 5);
+    final source = ExternalDirectPrintSource(
+      registry: registry, readerId: 'print', request: request(101), anchor: anchor,
+    );
+    final validate = await source.captureOutputValidity();
+    final preview = await source.openPreview();
+    expect(await preview.measurePage(3), const ui.Size(600, 800));
+    await preview.close();
+    expect(reader.documents[1].closes, 1);
+    expect(reader.documents.first.closes, 0);
+    final cancellation = PdfExportCancellationToken();
+    addTearDown(cancellation.dispose);
+    final work = source.writePdfRange(
+      startPage: 2, endPage: 3, quality: DirectPrintQuality.high,
+      outputPath: 'unused', cancellation: cancellation,
+    );
+    final rejected = expectLater(work, throwsStateError);
+    while (reader.documents.length < 3) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    final exporting = reader.documents.last;
+    await exporting.entered.future;
+    final released = registry.releaseSessions(readerId: 'print', provider: 'otzar');
+    expect(validate, throwsStateError);
+    expect(exporting.closes, 0);
+    exporting.finish.complete();
+    await rejected;
+    await released;
+    expect(reader.documents.map((doc) => doc.closes), [1, 1, 1]);
   });
 
   test('registration is provider-specific and cannot be silently replaced', () {

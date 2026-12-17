@@ -19,6 +19,9 @@ import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
 import 'package:otzaria/pdf_book/view/pdf_zoom_bar.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_direct_print_source.dart';
+import 'package:otzaria/printing/reader_print_delegate.dart';
+import 'package:otzaria/printing/view/printing_screen.dart';
 import 'package:otzaria/external_reader/external_reader_layout.dart';
 import 'package:otzaria/external_reader/external_raster_window.dart';
 import 'package:otzaria/external_reader/external_continuous_view.dart';
@@ -50,6 +53,10 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
       widget.registry ?? ExternalPageReaderRegistry.instance;
   ExternalPageSession? _session;
   bool _releaseUpdateScheduled = false;
+  bool _printOpen = false;
+  late final Future<void> Function() _printAction = _print;
+  final _backPages = <int>[];
+  final _forwardPages = <int>[];
   ExternalRasterWindow? _window;
   List<ui.Size>? _sizes;
   Map<int, ui.Size>? _pendingSizes;
@@ -149,6 +156,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         return;
       }
       final window = _window;
+      ReaderPrintDelegate.unregister(widget.tab, _printAction);
       setState(() {
         _session = null;
         _pendingSizes = null;
@@ -213,6 +221,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         _busy = false;
         if (_active) widget.tab.wasRead = true;
       });
+      if (session.supportsPrinting) ReaderPrintDelegate.register(widget.tab, _printAction);
       _requestSpread();
     } catch (_) {
       unawaited(session.close().catchError((Object error) {
@@ -349,6 +358,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   @override
   void dispose() {
     _registry.removeListener(_registryChanged);
+    ReaderPrintDelegate.unregister(widget.tab, _printAction);
     _zoomTimer?.cancel();
     _navigationTabs.removeListener(_navigationTabChanged);
     _navigationTabs.dispose();
@@ -365,16 +375,65 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
 
   bool get _ready => !_busy && _pageCount != null && _session?.isClosed == false;
 
-  void _navigate(int page) {
+  void _navigate(int page, {bool recordHistory = true}) {
     final count = _pageCount;
     if (!_ready || count == null) return;
     final target = page.clamp(1, count);
     if (target == widget.tab.pageNumber) return;
     setState(() {
+      if (recordHistory) {
+        _rememberPage(_backPages, widget.tab.pageNumber);
+        _forwardPages.clear();
+      }
       widget.tab.pageNumber = target;
       widget.tab.scrollAnchor = null;
     });
     _requestSpread();
+  }
+
+  void _rememberPage(List<int> stack, int page) {
+    if (stack.isNotEmpty && stack.last == page) return;
+    if (stack.length >= 100) stack.removeAt(0);
+    stack.add(page);
+  }
+
+  void _historyMove(List<int> from, List<int> to) {
+    if (!_ready) return;
+    while (from.isNotEmpty) {
+      final target = from.removeLast();
+      if (target == widget.tab.pageNumber || target > _pageCount!) continue;
+      _rememberPage(to, widget.tab.pageNumber);
+      _navigate(target, recordHistory: false);
+      return;
+    }
+    setState(() {});
+  }
+
+  Future<void> _print() async {
+    final session = _session;
+    if (!mounted || !_active || !_ready || _printOpen ||
+        session == null || !session.supportsPrinting) return;
+    _printOpen = true;
+    try {
+      final source = ExternalDirectPrintSource(
+        registry: _registry, readerId: widget.tab.readerId,
+        request: widget.tab.request, anchor: session,
+      );
+      final pages = widget.tab.layoutMode.pagesFor(widget.tab.pageNumber, _pageCount!);
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PrintingScreen(
+          data: Future.value(''),
+          bookId: widget.tab.title,
+          directPrintSource: source,
+          initialPage: pages.isEmpty ? widget.tab.pageNumber : pages.first,
+          isBookView: pages.length > 1,
+        ),
+      );
+    } finally {
+      _printOpen = false;
+    }
   }
 
   void _first() => _navigate(1);
@@ -614,6 +673,27 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
               ),
             ],
             alwaysInMenu: [
+              if (_session?.supportsPrinting == true)
+                ActionButtonData.simple(
+                  icon: FluentIcons.print_24_regular,
+                  tooltip: 'הדפס',
+                  onPressed: _ready ? () => unawaited(_print()) : null,
+                  compact: compact,
+                ),
+              ActionButtonData.simple(
+                icon: Icons.arrow_back,
+                tooltip: 'חזור למיקום קודם',
+                onPressed: _ready && _backPages.isNotEmpty
+                    ? () => _historyMove(_backPages, _forwardPages) : null,
+                compact: compact,
+              ),
+              ActionButtonData.simple(
+                icon: Icons.arrow_forward,
+                tooltip: 'התקדם למיקום הבא',
+                onPressed: _ready && _forwardPages.isNotEmpty
+                    ? () => _historyMove(_forwardPages, _backPages) : null,
+                compact: compact,
+              ),
               ActionButtonData.simple(
                 icon: FluentIcons.arrow_autofit_width_24_regular,
                 tooltip: 'אפס תצוגה',

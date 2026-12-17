@@ -66,6 +66,7 @@ jobs:
         run: >-
           flutter analyze
           lib/external_reader/external_page_reader.dart
+          lib/external_reader/external_direct_print_source.dart
           lib/printing/print_preview_controller.dart
           lib/printing/direct_print_source.dart
           lib/printing/view/printing_screen.dart

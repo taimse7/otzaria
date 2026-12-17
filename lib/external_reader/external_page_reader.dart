@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/printing/direct_print_source.dart';
+import 'package:otzaria/printing/pdf_export_cancellation.dart';
 import 'package:otzaria/plugins/models/plugin_book_identity.dart';
 
 /// Logical page metrics are bounded before layout arithmetic.
@@ -121,6 +123,17 @@ abstract interface class ExternalPageDocument {
   ui.Size pageSize(int pageNumber);
   Future<ui.Image> renderPage(int pageNumber, {required int maxEdge});
   Future<void> close();
+}
+
+/// Trusted, optional export capability. The caller owns the staging file.
+abstract interface class ExternalPrintablePageDocument implements ExternalPageDocument {
+  Future<void> writePdfRange({
+    required int startPage,
+    required int endPage,
+    required DirectPrintQuality quality,
+    required String outputPath,
+    required PdfExportCancellationToken cancellation,
+  });
 }
 
 /// Optional geometry capability for native documents whose exact dimensions
@@ -348,6 +361,9 @@ class ExternalPageSession {
   final void Function(ExternalPageSession)? _onClosed;
   Future<ExternalPageDocument>? _opening;
   Future<ui.Image>? _rendering;
+  Future<void>? _printOperation;
+  bool _supportsPrinting = false;
+  bool get supportsPrinting => !_closed && _supportsPrinting;
   Future<void>? _closing;
   final _measured = <int, ui.Size>{};
   bool _closed = false;
@@ -365,6 +381,7 @@ class ExternalPageSession {
         await document.close();
         throw const FormatException('Empty external document');
       }
+      _supportsPrinting = document is ExternalPrintablePageDocument;
       return document;
     });
   }
@@ -420,7 +437,9 @@ class ExternalPageSession {
     void Function(int page, ui.Size size)? onPageMeasured,
   }) async {
     if (_closed) throw StateError('Reader session is closed');
-    if (_rendering != null) throw StateError('Render already in flight');
+    if (_rendering != null || _printOperation != null) {
+      throw StateError('Reader operation already in flight');
+    }
     if (pageNumber < 1 || maxEdge < 1 || maxEdge > maxRasterEdge) {
       throw ArgumentError('Invalid page or raster bound');
     }
@@ -465,6 +484,29 @@ class ExternalPageSession {
     return image;
   }
 
+  /// Run one operation on a dedicated, registry-tracked print session.
+  Future<T> withPrintDocument<T>(
+    Future<T> Function(ExternalPrintablePageDocument) operation,
+  ) async {
+    if (_closed || _rendering != null || _printOperation != null) {
+      throw StateError('Print session is not available');
+    }
+    final drained = Completer<void>();
+    _printOperation = drained.future;
+    try {
+      final document = await _open();
+      if (_closed || document is! ExternalPrintablePageDocument) {
+        throw StateError('External document does not support printing');
+      }
+      final result = await operation(document);
+      if (_closed) throw StateError('Print session was closed');
+      return result;
+    } finally {
+      _printOperation = null;
+      drained.complete();
+    }
+  }
+
   Future<void> close() {
     _closed = true;
     _measured.clear();
@@ -474,6 +516,7 @@ class ExternalPageSession {
   }
 
   Future<void> _close() async {
+    await _printOperation;
     final rendering = _rendering;
     if (rendering != null) {
       try {
