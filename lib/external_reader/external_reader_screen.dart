@@ -3,6 +3,15 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:otzaria/bookmarks/bloc/bookmark_bloc.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/bookmarks/view/book_bookmarks_action.dart';
+import 'package:otzaria/book_common/view/book_source_dialog.dart';
+import 'package:otzaria/core/messages/notes_messages.dart';
+import 'package:otzaria/core/ui_snack.dart';
+import 'package:otzaria/services/book_details_service.dart';
+import 'package:otzaria/widgets/dialogs/dialog_teardown.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:otzaria/theme/app_density.dart';
 import 'package:otzaria/theme/app_surfaces.dart';
@@ -412,7 +421,9 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   Future<void> _print() async {
     final session = _session;
     if (!mounted || !_active || !_ready || _printOpen ||
-        session == null || !session.supportsPrinting) return;
+        session == null || !session.supportsPrinting) {
+      return;
+    }
     _printOpen = true;
     try {
       final source = ExternalDirectPrintSource(
@@ -420,12 +431,13 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         request: widget.tab.request, anchor: session,
       );
       final pages = widget.tab.layoutMode.pagesFor(widget.tab.pageNumber, _pageCount!);
-      await showDialog<void>(
+      await showDialogUntilTornDown<void>(
         context: context,
         barrierDismissible: false,
         builder: (_) => PrintingScreen(
           data: Future.value(''),
           bookId: widget.tab.title,
+          documentTitle: widget.tab.title,
           directPrintSource: source,
           initialPage: pages.isEmpty ? widget.tab.pageNumber : pages.first,
           isBookView: pages.length > 1,
@@ -434,6 +446,36 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
     } finally {
       _printOpen = false;
     }
+  }
+
+  Future<void> _addBookmark() async {
+    if (!_ready || !_active) return;
+    final bloc = context.read<BookmarkBloc>();
+    final bookmark = externalBookmarkFromTab(widget.tab);
+    if (bloc.state.bookmarks.any(
+      (item) => item.bookmarkIdentity == bookmark.bookmarkIdentity,
+    )) {
+      UiSnack.show(NotesMessages.bookmarkAlreadyExists);
+      return;
+    }
+    if (await bloc.addExternalBookmarkAndSave(bookmark) && mounted) {
+      UiSnack.show(NotesMessages.bookmarkAdded);
+    }
+  }
+
+  Future<void> _showBookmarks() => showBookBookmarksDialog(
+    context, externalBookFromTab(widget.tab),
+    readingBookKey: widget.tab.readingBookKey,
+  );
+
+  Future<void> _showBookDetails() {
+    final book = externalBookFromTab(widget.tab);
+    final provider = widget.tab.request.provider == 'otzar'
+        ? 'אוצר החכמה' : 'HebrewBooks';
+    return showBookDetailsDialog(
+      context, book,
+      information: BookInformation.pluginProvided(book, providerName: provider),
+    );
   }
 
   void _first() => _navigate(1);
@@ -673,6 +715,24 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
               ),
             ],
             alwaysInMenu: [
+              ActionButtonData.simple(
+                icon: FluentIcons.bookmark_24_regular,
+                tooltip: 'הוסף סימניה לעמוד זה',
+                onPressed: _ready ? () => unawaited(_addBookmark()) : null,
+                compact: compact,
+              ),
+              ActionButtonData.simple(
+                icon: FluentIcons.bookmark_multiple_24_regular,
+                tooltip: 'סימניות בספר זה',
+                onPressed: () => unawaited(_showBookmarks()),
+                compact: compact,
+              ),
+              ActionButtonData.simple(
+                icon: OtzariaIcons.book_information_24_regular,
+                tooltip: 'אודות הספר',
+                onPressed: () => unawaited(_showBookDetails()),
+                compact: compact,
+              ),
               if (_session?.supportsPrinting == true)
                 ActionButtonData.simple(
                   icon: FluentIcons.print_24_regular,

@@ -7,10 +7,12 @@ import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
 import 'package:otzaria/widgets/dialogs/dialog_teardown.dart';
 
 /// Shows the bookmarks of [book] only.
-Future<void> showBookBookmarksDialog(BuildContext context, Book book) =>
+Future<void> showBookBookmarksDialog(BuildContext context, Book book, {
+  String? readingBookKey,
+}) =>
     showDialogUntilTornDown<void>(
       context: context,
-      builder: (_) => BookmarksDialog(bookFilter: book),
+      builder: (_) => BookmarksDialog(bookFilter: book, readingBookKey: readingBookKey),
     );
 
 /// The toolbar button that shows the bookmarks of [book]. [tourKey] marks it

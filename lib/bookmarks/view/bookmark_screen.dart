@@ -40,7 +40,10 @@ class BookmarksDialog extends StatelessWidget {
   /// "סימניות בספר הנוכחי").
   final Book? bookFilter;
 
-  const BookmarksDialog({super.key, this.bookFilter});
+  final String? readingBookKey;
+
+  const BookmarksDialog({super.key, this.bookFilter, this.readingBookKey})
+      : assert(readingBookKey == null || bookFilter != null);
 
   @override
   Widget build(BuildContext context) {
@@ -52,7 +55,7 @@ class BookmarksDialog extends StatelessWidget {
       padding: const EdgeInsets.all(AppTokens.spaceMD),
       title: bookFilter == null ? 'סימניות' : 'סימניות בספר זה',
       icon: FluentIcons.bookmark_multiple_24_regular,
-      child: BookmarkView(bookFilter: bookFilter),
+      child: BookmarkView(bookFilter: bookFilter, readingBookKey: readingBookKey),
     );
   }
 }
@@ -61,7 +64,10 @@ class BookmarkView extends StatefulWidget {
   /// אם מסופק, מסונן לרשימה רק סימניות שזהות הספר שלהן זהה לזו של [bookFilter].
   final Book? bookFilter;
 
-  const BookmarkView({super.key, this.bookFilter});
+  final String? readingBookKey;
+
+  const BookmarkView({super.key, this.bookFilter, this.readingBookKey})
+      : assert(readingBookKey == null || bookFilter != null);
 
   @override
   State<BookmarkView> createState() => _BookmarkViewState();
@@ -101,7 +107,7 @@ class _BookmarkViewState extends State<BookmarkView> {
     if (identical(_cachedBookmarks, bookmarks)) return _cachedCountPerBook!;
     final counts = <String, int>{};
     for (final bm in bookmarks) {
-      final id = bookIdentity(bm.book);
+      final id = bm.readingBookKey;
       counts[id] = (counts[id] ?? 0) + 1;
     }
     _cachedBookmarks = bookmarks;
@@ -114,7 +120,7 @@ class _BookmarkViewState extends State<BookmarkView> {
     final bPath = b.book.categoryPath ?? '';
     final pathCmp = aPath.compareTo(bPath);
     if (pathCmp != 0) return pathCmp;
-    final aCmp = bookIdentity(a.book).compareTo(bookIdentity(b.book));
+    final aCmp = a.readingBookKey.compareTo(b.readingBookKey);
     if (aCmp != 0) return aCmp;
     return a.index.compareTo(b.index);
   }
@@ -388,7 +394,9 @@ class _BookmarkViewState extends State<BookmarkView> {
     // הודעת ההצלחה תוצג רק אם באמת נמחקה סימניה - בלי זה היה
     // ייתכן שתוצג "סימניות הספר נמחקו" גם כשלא היו לספר סימניות
     // (לחיצת כפתור בעת מצב ריק).
-    if (bloc.clearBookmarksForBook(bookFilter)) {
+    if (bloc.clearBookmarksForReadingKey(
+      widget.readingBookKey ?? bookIdentity(bookFilter),
+    )) {
       UiSnack.show(NotesMessages.bookBookmarksDeleted);
     }
   }
@@ -396,20 +404,21 @@ class _BookmarkViewState extends State<BookmarkView> {
   @override
   Widget build(BuildContext context) {
     final bookFilter = widget.bookFilter;
-    final filterIdentity = bookFilter == null ? null : bookIdentity(bookFilter);
+    final filterIdentity = widget.readingBookKey ??
+        (bookFilter == null ? null : bookIdentity(bookFilter));
     return BlocBuilder<BookmarkBloc, BookmarkState>(
       builder: (context, state) {
         // ספר עם 2+ סימניות יקבל קבוצה משלו
         final countPerBook = _getCountPerBook(state.bookmarks);
 
         String bookmarkGroupKey(Bookmark bm) {
-          final id = bookIdentity(bm.book);
+          final id = bm.readingBookKey;
           if ((countPerBook[id] ?? 0) > 1) return 'book:$id';
           return 'folder:${bm.book.categoryPath ?? id}';
         }
 
         String? bookmarkGroupTitle(Bookmark bm) {
-          final id = bookIdentity(bm.book);
+          final id = bm.readingBookKey;
           if ((countPerBook[id] ?? 0) > 1) return bm.book.title;
           final path = bm.book.categoryPath;
           if (path == null || path.isEmpty) return bm.book.title;
@@ -430,7 +439,7 @@ class _BookmarkViewState extends State<BookmarkView> {
               : (a, b) => _compareBookmarks(b as Bookmark, a as Bookmark),
           additionalFilter: filterIdentity == null
               ? null
-              : (item) => bookIdentity(item.book) == filterIdentity,
+              : (item) => item.readingBookKey == filterIdentity,
           groupKeyBuilder: byDate
               ? (item) => _dateGroups.keyFor((item as Bookmark).createdAt)
               : (item) => bookmarkGroupKey(item as Bookmark),

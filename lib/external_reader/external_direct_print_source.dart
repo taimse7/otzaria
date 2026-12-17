@@ -54,7 +54,8 @@ final class ExternalDirectPrintSource implements DirectPrintSource {
           throw const FormatException('Invalid print page count');
         }
         final size = document is ExternalLazyPageDocument
-            ? document.estimatedPageSize : document.pageSize(1);
+            ? (document as ExternalLazyPageDocument).estimatedPageSize
+            : document.pageSize(1);
         return (count, size);
       });
       _validate();
@@ -112,7 +113,8 @@ final class _Preview implements DirectPrintPreviewDocument {
     final size = await _session.withPrintDocument((document) async {
       if (page < 1 || page > document.pageCount) throw RangeError.value(page);
       return document is ExternalLazyPageDocument
-          ? await document.measurePage(page) : document.pageSize(page);
+          ? await (document as ExternalLazyPageDocument).measurePage(page)
+          : document.pageSize(page);
     });
     if (!validExternalPageSize(size)) throw const FormatException('Invalid print geometry');
     _validate();

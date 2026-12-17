@@ -31,6 +31,31 @@ Future<String> _lineRef(
   return isLineNumber && location == book.title ? heRef : location;
 }
 
+/// Catalog-only identity; never persists a local drive path.
+ExternalLibraryBook externalBookFromTab(ExternalReaderTab tab) {
+  final request = tab.request;
+  final prefix = request.provider == 'otzar' ? 'oh' : 'hb';
+  return ExternalLibraryBook(
+    title: tab.title,
+    id: int.tryParse(request.catalogId) ?? 0,
+    link: '',
+    externalLibraryId: '$prefix:${request.catalogId}',
+  );
+}
+
+Bookmark externalBookmarkFromTab(
+  ExternalReaderTab tab, {
+  String? workspaceName,
+}) => Bookmark(
+  ref: '${tab.title} עמוד ${tab.pageNumber}',
+  book: externalBookFromTab(tab),
+  index: tab.pageNumber,
+  workspaceName: workspaceName,
+  historySlot: tab.historySlot,
+  externalReader: ExternalReaderHistory.fromTab(tab),
+  createdAt: DateTime.now(),
+);
+
 /// בונה סימניה מטאב קריאה (טקסט/PDF/מפרשים) במיקומו הנוכחי.
 ///
 /// מחזיר null לטאב שאינו ספר. [useStoredPositionFallback] — כשהטאב טרם נטען
@@ -43,21 +68,7 @@ Future<Bookmark?> bookmarkFromReadingTab(
 }) async {
   if (tab is ExternalReaderTab) {
     if (!tab.wasRead && !useStoredPositionFallback) return null;
-    final request = tab.request;
-    final prefix = request.provider == 'otzar' ? 'oh' : 'hb';
-    return Bookmark(
-      ref: '${tab.title} עמוד ${tab.pageNumber}',
-      book: ExternalLibraryBook(
-        title: tab.title,
-        id: int.tryParse(request.catalogId) ?? 0,
-        link: '',
-        externalLibraryId: '$prefix:${request.catalogId}',
-      ),
-      index: tab.pageNumber,
-      workspaceName: workspaceName,
-      historySlot: tab.historySlot,
-      externalReader: ExternalReaderHistory.fromTab(tab),
-    );
+    return externalBookmarkFromTab(tab, workspaceName: workspaceName);
   }
 
   if (tab is CommentatorsTab) {

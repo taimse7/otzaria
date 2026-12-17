@@ -5,6 +5,9 @@ import 'package:otzaria/bookmarks/models/bookmark_group.dart';
 import 'package:otzaria/bookmarks/repository/bookmark_repository.dart';
 import 'package:otzaria/models/book_source.dart';
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
 
 // ─── Fake repository ─────────────────────────────────────────────────────────
 
@@ -91,6 +94,40 @@ class _FailingBookmarkRepository extends _FakeBookmarkRepository {
 void main() {
   // UiSnack בכשל שמירה נוגע ב-WidgetsBinding.
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('external bookmarks persist full targets and isolate readers and providers', () async {
+    final repo = _FakeBookmarkRepository();
+    final bloc = BookmarkBloc(repo);
+    addTearDown(bloc.close);
+    await Future<void>.delayed(Duration.zero);
+    ExternalReaderTab tab(String reader, String provider, int page) =>
+        ExternalReaderTab(
+          readerId: reader,
+          request: ExternalReaderRequest(
+            provider: provider, catalogId: '42',
+            bookUid: 'ext:$provider:42', title: 'Same title',
+          ),
+          pageNumber: page,
+        );
+    final first = externalBookmarkFromTab(tab('reader1', 'otzar', 7));
+    final otherReader = externalBookmarkFromTab(tab('reader2', 'otzar', 7));
+    final otherProvider = externalBookmarkFromTab(tab('reader1', 'hebrewbooks', 7));
+    final next = externalBookmarkFromTab(tab('reader1', 'otzar', 8));
+    for (final bookmark in [first, otherReader, otherProvider, next]) {
+      expect(await bloc.addExternalBookmarkAndSave(bookmark), isTrue);
+    }
+    expect(await bloc.addExternalBookmarkAndSave(first), isFalse);
+    final persisted = Bookmark.fromJson(repo._bookmarks.first.toJson());
+    final restored = tabFromBookmark(persisted) as ExternalReaderTab;
+    expect(restored.pageNumber, 7);
+    expect(restored.readerId, 'reader1');
+    expect(restored.request.provider, 'otzar');
+    expect(restored.readingBookKey, first.readingBookKey);
+    expect(bloc.clearBookmarksForReadingKey(first.readingBookKey), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(repo._bookmarks.map((b) => b.bookmarkIdentity),
+        [otherReader.bookmarkIdentity, otherProvider.bookmarkIdentity]);
+  });
 
   group('BookmarkBloc מסלול שממתין לשמירה', () {
     test('addBookmarkAndSave מחזיר false כשהשמירה לדיסק נכשלה', () async {

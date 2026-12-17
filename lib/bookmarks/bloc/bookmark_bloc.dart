@@ -194,6 +194,19 @@ class BookmarkBloc extends Cubit<BookmarkState> {
       pdfCommentatorsHeading: pdfCommentatorsHeading,
       createdAt: DateTime.now(),
     );
+    return _saveNewBookmark(bookmark);
+  }
+
+  /// Save the complete external reading target, not a generic online link.
+  Future<bool> addExternalBookmarkAndSave(Bookmark bookmark) async {
+    if (bookmark.externalReader == null || bookmark.index < 1 ||
+        bookmark.isSearch || bookmark.targetKind != BookmarkTargetKind.book) {
+      throw ArgumentError('Invalid external bookmark');
+    }
+    return await _saveNewBookmark(bookmark) ?? false;
+  }
+
+  Future<bool>? _saveNewBookmark(Bookmark bookmark) {
     // כפילות נמדדת לפי זיהוי הספר + המיקום (index), כדי לאפשר מספר סימניות
     // באותו ספר במיקומים שונים. ref לבדו לא מספיק - ב-PDF כל הסימניות באותו
     // פרק יקבלו ref זהה (כותרת הפרק), וב-TextBook מספר מיקומים באותו סעיף.
@@ -357,16 +370,19 @@ class BookmarkBloc extends Cubit<BookmarkState> {
   ///
   /// מחזיר true אם נמחקה לפחות סימניה אחת, false אם לא היו סימניות תואמות.
   /// מאפשר ל-UI להימנע מהודעת הצלחה מטעה כשלא בוצעה מחיקה בפועל.
-  bool clearBookmarksForBook(Book book) {
-    final targetIdentity = bookIdentity(book);
+  bool clearBookmarksForBook(Book book) =>
+      clearBookmarksForReadingKey(bookIdentity(book));
+
+  /// External books include the reader/provider/catalog identity in the key.
+  bool clearBookmarksForReadingKey(String key) {
     final remaining = state.bookmarks
-        .where((b) => bookIdentity(b.book) != targetIdentity)
+        .where((b) => b.readingBookKey != key)
         .toList();
     if (remaining.length == state.bookmarks.length) return false;
     unawaited(
       _applyBookmarks(
         (current) => current
-            .where((b) => bookIdentity(b.book) != targetIdentity)
+            .where((b) => b.readingBookKey != key)
             .toList(),
         optimistic: remaining,
       ),
