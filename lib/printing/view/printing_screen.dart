@@ -2122,7 +2122,9 @@ class _PrintingScreenState extends State<PrintingScreen> {
     // Guard before the first await, including the protection/password dialogs.
     if (_destinationActionPending) return;
     if (widget.directPrintSource != null &&
-        (_totalPdfPages == 0 || _preview.failed)) return;
+        (_totalPdfPages == 0 || _preview.failed)) {
+      return;
+    }
     final requested = _destination;
     final route = ModalRoute.of(context);
     if (route != null) dismissAnchoredAppMenus(route);
