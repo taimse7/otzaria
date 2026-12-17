@@ -16,6 +16,9 @@ class ExternalReaderTab extends OpenedTab {
   bool fitWidth;
   double zoom;
   ExternalScrollAnchor? scrollAnchor;
+
+  /// Normalized physical-left position within the continuous scroll extent.
+  double continuousHorizontalFraction;
   final _back = <int>[];
   final _forward = <int>[];
   final _pageNavigationRequests = ValueNotifier<int>(0);
@@ -96,8 +99,12 @@ class ExternalReaderTab extends OpenedTab {
     this.fitWidth = false,
     double zoom = 1,
     this.scrollAnchor,
+    double continuousHorizontalFraction = 0.5,
     super.isPinned,
-  }) : zoom = _validZoom(zoom), super(request.title) {
+  }) : zoom = _validZoom(zoom),
+       continuousHorizontalFraction =
+           _validHorizontalFraction(continuousHorizontalFraction),
+       super(request.title) {
     if (readerId.trim().isEmpty || pageNumber < 1) {
       throw const FormatException('Invalid external reading tab');
     }
@@ -117,6 +124,9 @@ class ExternalReaderTab extends OpenedTab {
       fitWidth: json['fitWidth'] == true,
       zoom: _validZoom(json['zoom']),
       scrollAnchor: _readAnchor(json['scrollAnchor']),
+      continuousHorizontalFraction: _validHorizontalFraction(
+        json['continuousHorizontalFraction'],
+      ),
       isPinned: json['isPinned'] == true,
     );
     tab.title = json['title'] as String? ?? tab.request.title;
@@ -139,6 +149,8 @@ class ExternalReaderTab extends OpenedTab {
     'fitWidth': fitWidth,
     'zoom': zoom,
     if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
+    if (continuousHorizontalFraction != 0.5)
+      'continuousHorizontalFraction': continuousHorizontalFraction,
     'navigationHistory': ?navigationHistoryToJson(),
     'isPinned': isPinned,
     'historySlot': ?historySlot,
@@ -151,6 +163,11 @@ double _validZoom(Object? value) =>
     value is num && value.isFinite && value >= 1 && value <= 4
         ? value.toDouble()
         : 1.0;
+
+double _validHorizontalFraction(Object? value) =>
+    value is num && value.isFinite && value >= 0 && value <= 1
+        ? value.toDouble()
+        : 0.5;
 
 ExternalScrollAnchor? _readAnchor(Object? value) {
   if (value is! Map) return null;
@@ -180,6 +197,7 @@ class ExternalReaderHistory {
     required this.fitWidth,
     this.zoom = 1,
     this.scrollAnchor,
+    this.continuousHorizontalFraction = 0.5,
   });
 
   factory ExternalReaderHistory.fromTab(ExternalReaderTab tab) =>
@@ -190,6 +208,7 @@ class ExternalReaderHistory {
         fitWidth: tab.fitWidth,
         zoom: tab.zoom,
         scrollAnchor: tab.scrollAnchor,
+        continuousHorizontalFraction: tab.continuousHorizontalFraction,
       );
 
   factory ExternalReaderHistory.fromJson(Map<String, dynamic> json) {
@@ -203,6 +222,7 @@ class ExternalReaderHistory {
   final bool fitWidth;
   final double zoom;
   final ExternalScrollAnchor? scrollAnchor;
+  final double continuousHorizontalFraction;
 
   String get readingBookKey => externalReaderBookKey(readerId, request);
 
@@ -213,6 +233,8 @@ class ExternalReaderHistory {
     'fitWidth': fitWidth,
     'zoom': zoom,
     if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
+    if (continuousHorizontalFraction != 0.5)
+      'continuousHorizontalFraction': continuousHorizontalFraction,
   };
 
   ExternalReaderTab open(int page, {String? historySlot}) => ExternalReaderTab(
@@ -223,5 +245,6 @@ class ExternalReaderHistory {
     fitWidth: fitWidth,
     zoom: zoom,
     scrollAnchor: scrollAnchor,
+    continuousHorizontalFraction: continuousHorizontalFraction,
   )..historySlot = historySlot;
 }

@@ -239,18 +239,24 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
       });
       if (session.supportsPrinting) ReaderPrintDelegate.register(widget.tab, _printAction);
       _requestSpread();
-    } catch (_) {
-      unawaited(session.close().catchError((Object error) {
-        debugPrint('External reader close failed: ${error.runtimeType}');
-      }));
-      if (!mounted || !identical(_session, session) ||
-          (session.isClosed && _releaseUpdateScheduled)) {
+    } catch (error) {
+      var message = error is FormatException
+          ? 'מבנה הספר אינו תקין או אינו נתמך'
+          : 'לא ניתן לפתוח את הספר';
+      // Retrying before the failed open has drained can overlap native handles.
+      try {
+        await session.close();
+      } catch (closeError) {
+        debugPrint('External reader close failed: ${closeError.runtimeType}');
+        message = 'לא ניתן לשחרר את משאבי הספר בבטחה';
+      }
+      if (!mounted || !identical(_session, session) || _releaseUpdateScheduled) {
         return;
       }
       setState(() {
         _session = null;
         _busy = false;
-        _error = 'לא ניתן לפתוח את הספר';
+        _error = message;
       });
     }
   }
@@ -911,6 +917,14 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
                                 handMode: _handMode,
                                 active: _active,
                                 initialAnchor: widget.tab.scrollAnchor,
+                                initialHorizontalFraction:
+                                    widget.tab.continuousHorizontalFraction,
+                                onHorizontalFractionChanged: (fraction) {
+                                  if (mounted && _active && _ready &&
+                                      !widget.tab.layoutMode.isBookView) {
+                                    widget.tab.continuousHorizontalFraction = fraction;
+                                  }
+                                },
                                 onAnchorChanged: (anchor) {
                                   if (mounted && _active && _ready && !widget.tab.layoutMode.isBookView) {
                                     widget.tab.scrollAnchor = anchor;

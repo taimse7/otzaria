@@ -135,17 +135,23 @@ class _PrintableReader implements ExternalPageReader {
 }
 
 class _Reader implements ExternalPageReader {
-  _Reader({this.count = 3, this.size = const ui.Size(600, 800)});
+  _Reader({
+    this.count = 3,
+    this.size = const ui.Size(600, 800),
+    this.createDocument,
+  });
 
   final int count;
   final ui.Size size;
+  final _Document Function(int openNumber)? createDocument;
   final requests = <ExternalReaderRequest>[];
   final documents = <_Document>[];
 
   @override
   Future<ExternalPageDocument> open(ExternalReaderRequest request) async {
     requests.add(request);
-    final document = _Document(count: count, size: size);
+    final document = createDocument?.call(requests.length) ??
+        _Document(count: count, size: size);
     documents.add(document);
     return document;
   }
@@ -355,6 +361,7 @@ void main() {
       fitWidth: true,
       zoom: 2.5,
       scrollAnchor: (page: 3, fraction: 0.4),
+      continuousHorizontalFraction: 0.23,
       isPinned: true,
     )..historySlot = 'slot';
     expect(await bookmarkFromReadingTab(tab), isNull);
@@ -362,6 +369,7 @@ void main() {
     final captured = (await bookmarkFromReadingTab(tab, workspaceName: 'desk'))!;
     tab.pageNumber = 5;
     tab.fitWidth = false;
+    tab.continuousHorizontalFraction = 0.8;
     final saved = Bookmark.fromJson(captured.copyWith(workspaceId: 'desk-id').toJson());
     expect(saved.historyKey, contains('desk-id'));
     expect(saved.book, isA<ExternalLibraryBook>());
@@ -376,6 +384,8 @@ void main() {
     expect(restored.historySlot, 'slot');
     expect(restored.zoom, 2.5);
     expect(restored.scrollAnchor, (page: 3, fraction: 0.4));
+    expect(restored.continuousHorizontalFraction, 0.23);
+    expect(restored.clone().continuousHorizontalFraction, 0.23);
     expect(restored.wasRead, isFalse);
     expect(restored.isPinned, isFalse);
     expect(saved.toJson()['externalReader'], isNot(contains('path')));
@@ -586,6 +596,55 @@ void main() {
     expect(tester.takeException(), isNull);
     registry.dispose();
   });
+
+  for (final closeFails in [false, true]) {
+    testWidgets('failed open drains before retry (close fails: $closeFails)',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 800);
+      addTearDown(tester.view.reset);
+      final gate = Completer<void>();
+      final invalid = _Document(count: 0, size: const ui.Size(600, 800))
+        ..pendingClose = gate
+        ..failClose = closeFails;
+      final reader = _Reader(createDocument: (number) => number == 1
+          ? invalid
+          : _Document(count: 3, size: const ui.Size(600, 800)));
+      final registry = ExternalPageReaderRegistry()
+        ..register(readerId: 'local', provider: 'otzar', reader: reader);
+      addTearDown(registry.dispose);
+      final tab = ExternalReaderTab(readerId: 'local', request: request(101));
+      await tester.pumpWidget(MaterialApp(
+        home: ExternalReaderScreen(tab: tab, registry: registry),
+      ));
+      // A pending close intentionally keeps the loading indicator active.
+      await tester.pump();
+      expect(invalid.closes, 1);
+      expect(reader.requests, hasLength(1));
+      expect(find.text('נסה לפתוח שוב'), findsNothing);
+      expect(tab.wasRead, isFalse);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(closeFails
+          ? 'לא ניתן לשחרר את משאבי הספר בבטחה'
+          : 'מבנה הספר אינו תקין או אינו נתמך'), findsOneWidget);
+      await tester.tap(find.text('נסה לפתוח שוב'));
+      await tester.pumpAndSettle();
+      if (closeFails) {
+        expect(reader.requests, hasLength(1));
+        expect(find.byType(RawImage), findsNothing);
+        expect(tab.wasRead, isFalse);
+      } else {
+        expect(reader.requests, hasLength(2));
+        expect(find.byType(RawImage), findsOneWidget);
+        expect(tab.wasRead, isTrue);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(reader.documents.every((doc) => doc.closes == 1), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   test('external print uses independent sessions and release drains export', () async {
     final reader = _PrintableReader();
@@ -1194,6 +1253,9 @@ void main() {
     final scroll = find.byKey(const ValueKey('external-reader-vertical-scroll'));
     ScrollController controller() =>
         tester.widget<SingleChildScrollView>(scroll).controller!;
+    ScrollController horizontal() => tester.widget<SingleChildScrollView>(
+      find.byKey(const ValueKey('external-reader-horizontal-scroll')),
+    ).controller!;
     final layout = ExternalContinuousLayout(
       pageSizes: List.filled(6, const Size(600, 800)),
       viewport: tester.getSize(find.byType(ExternalContinuousView)),
@@ -1202,8 +1264,11 @@ void main() {
     final rect = layout.pageRect(1);
     final offset = rect.top + rect.height * 0.32;
     controller().jumpTo(offset);
+    expect(horizontal().position.maxScrollExtent, greaterThan(0));
+    horizontal().jumpTo(horizontal().position.maxScrollExtent * 0.73);
     await tester.pumpAndSettle();
     final anchor = tab.scrollAnchor;
+    expect(tab.continuousHorizontalFraction, closeTo(0.27, 0.000001));
     expect(anchor, isNotNull);
     final menu = find.byType(AppPopupMenuButton<ExternalReaderLayoutMode>);
     void changeMode(ExternalReaderLayoutMode mode) =>
@@ -1212,9 +1277,12 @@ void main() {
     changeMode(ExternalReaderLayoutMode.book);
     await tester.pumpAndSettle();
     expect(tab.scrollAnchor, anchor);
+    expect(tab.continuousHorizontalFraction, closeTo(0.27, 0.000001));
     changeMode(ExternalReaderLayoutMode.continuous);
     await tester.pumpAndSettle();
     expect(controller().offset, closeTo(offset, 0.01));
+    expect(horizontal().offset,
+        closeTo(horizontal().position.maxScrollExtent * 0.73, 0.01));
     expect(tab.pageNumber, 2);
     expect(tab.zoom, 2);
     changeMode(ExternalReaderLayoutMode.book);
@@ -1226,6 +1294,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tab.pageNumber, 4);
     expect(controller().offset, closeTo(layout.offsetFor(4), 0.01));
+    expect(horizontal().offset,
+        closeTo(horizontal().position.maxScrollExtent * 0.73, 0.01));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(reader.documents.single.closes, 1);
@@ -1308,6 +1378,20 @@ void main() {
     final legacy = ExternalReaderTab.fromJson({...json}..remove('zoom'));
     expect(legacy.zoom, 1);
     expect(legacy.scrollAnchor, isNull);
+    expect(legacy.continuousHorizontalFraction, 0.5);
+    expect(legacy.toJson(), isNot(contains('continuousHorizontalFraction')));
+    for (final value in [null, double.nan, double.infinity, -0.1, 1.1, '0.2']) {
+      final restored = ExternalReaderTab.fromJson({
+        ...json, 'continuousHorizontalFraction': value,
+      });
+      expect(restored.continuousHorizontalFraction, 0.5);
+    }
+    for (final value in [0.0, 0.27, 1.0]) {
+      final restored = ExternalReaderTab.fromJson({
+        ...json, 'continuousHorizontalFraction': value,
+      });
+      expect(restored.clone().continuousHorizontalFraction, value);
+    }
   });
 
   testWidgets('continuous reader restores zoom and exact anchor from history',
@@ -1322,10 +1406,10 @@ void main() {
       readerId: 'test.reader', request: request(101),
       pageNumber: 2, zoom: 2,
     );
-    Future<void> show(ExternalReaderTab target) async {
+    Future<void> show(ExternalReaderTab target, TextDirection direction) async {
       await tester.pumpWidget(MaterialApp(
         home: Directionality(
-          textDirection: TextDirection.rtl,
+          textDirection: direction,
           child: ExternalReaderScreen(tab: target, registry: registry),
         ),
       ));
@@ -1335,17 +1419,23 @@ void main() {
     final scroll = find.byKey(const ValueKey('external-reader-vertical-scroll'));
     ScrollController controller() =>
         tester.widget<SingleChildScrollView>(scroll).controller!;
+    ScrollController horizontal() => tester.widget<SingleChildScrollView>(
+      find.byKey(const ValueKey('external-reader-horizontal-scroll')),
+    ).controller!;
     ExternalContinuousLayout layout() => ExternalContinuousLayout(
       pageSizes: List.filled(5, const ui.Size(600, 800)),
       viewport: tester.getSize(find.byType(ExternalContinuousView)),
       zoom: 2,
     );
-    await show(tab);
+    await show(tab, TextDirection.rtl);
     final first = layout().pageRect(1);
     controller().jumpTo(first.top + first.height * 0.38);
+    expect(horizontal().position.maxScrollExtent, greaterThan(0));
+    horizontal().jumpTo(horizontal().position.maxScrollExtent * 0.73);
     await tester.pumpAndSettle();
     expect(tab.pageNumber, 2);
     expect(tab.scrollAnchor!.fraction, closeTo(0.38, 0.000001));
+    expect(tab.continuousHorizontalFraction, closeTo(0.27, 0.000001));
     final bookmark = (await bookmarkFromReadingTab(tab))!;
     final restored = tabFromBookmark(
       Bookmark.fromJson(bookmark.toJson()),
@@ -1353,10 +1443,14 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(1000, 700);
-    await show(restored);
+    await show(restored, TextDirection.ltr);
     final second = layout().pageRect(1);
     expect(restored.zoom, 2);
     expect(restored.pageNumber, 2);
+    expect(restored.continuousHorizontalFraction, closeTo(0.27, 0.000001));
+    expect(horizontal().position.maxScrollExtent, greaterThan(0));
+    expect(horizontal().offset,
+        closeTo(horizontal().position.maxScrollExtent * 0.27, 0.01));
     expect(controller().offset, closeTo(second.top + second.height * 0.38, 0.01));
     await tester.tap(find.byTooltip('הבא'));
     await tester.pumpAndSettle();

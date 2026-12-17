@@ -58,7 +58,9 @@ class ExternalContinuousView extends StatefulWidget {
     this.handMode = false,
     this.initialAnchor,
     this.onAnchorChanged,
-  });
+    this.initialHorizontalFraction = 0.5,
+    this.onHorizontalFractionChanged,
+  }) : assert(initialHorizontalFraction >= 0 && initialHorizontalFraction <= 1);
 
   final List<ui.Size> sizes;
   final ExternalRasterWindow window;
@@ -71,6 +73,9 @@ class ExternalContinuousView extends StatefulWidget {
   final bool handMode;
   final ({int page, double fraction})? initialAnchor;
   final ValueChanged<({int page, double fraction})>? onAnchorChanged;
+  /// Physical-left position in the scrollable extent, independent of RTL.
+  final double initialHorizontalFraction;
+  final ValueChanged<double>? onHorizontalFractionChanged;
 
   @override
   State<ExternalContinuousView> createState() => _ExternalContinuousViewState();
@@ -103,7 +108,9 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
     super.initState();
     _anchor = widget.initialAnchor;
     if (_anchor == null) _jumpTo = widget.page;
+    _horizontalFraction = widget.initialHorizontalFraction;
     _vertical.addListener(_scheduleSync);
+    _horizontal.addListener(_scheduleSync);
   }
 
   @override
@@ -211,6 +218,20 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
     return anchor == null ? null : layout.offsetForAnchor(anchor);
   }
 
+  /// Physical coordinate rather than logical leading-edge offset (RTL-safe).
+  double _currentHorizontalFraction() {
+    if (!_horizontal.hasClients || !_horizontal.position.hasContentDimensions) {
+      return 0.5;
+    }
+    final position = _horizontal.position;
+    if (position.maxScrollExtent <= 0) return 0.5;
+    final fraction =
+        (position.pixels / position.maxScrollExtent).clamp(0.0, 1.0);
+    return position.axisDirection == AxisDirection.left
+        ? 1.0 - fraction
+        : fraction;
+  }
+
   void _scheduleSync() {
     if (_scheduled) return;
     _scheduled = true;
@@ -247,7 +268,10 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
         } else {
           horizontalTarget = horizontalFraction == null
               ? null
-              : position.maxScrollExtent * horizontalFraction;
+              : position.maxScrollExtent *
+                  (position.axisDirection == AxisDirection.left
+                      ? 1.0 - horizontalFraction
+                      : horizontalFraction);
         }
         if (horizontalTarget != null) {
           final offset = horizontalTarget.clamp(
@@ -258,6 +282,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
           }
         }
       }
+      widget.onHorizontalFractionChanged?.call(_currentHorizontalFraction());
       final offset = _vertical.offset.clamp(0.0, layout.totalExtent);
       final page = layout.readingPageAt(offset);
       widget.onAnchorChanged?.call(layout.anchorAt(offset));
@@ -292,6 +317,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   void dispose() {
     _vertical.removeListener(_scheduleSync);
     _vertical.dispose();
+    _horizontal.removeListener(_scheduleSync);
     _horizontal.dispose();
     super.dispose();
   }
@@ -315,13 +341,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
         if (previous != null && previous.viewport != size) {
           _cancelPinch();
         }
-        final max = _horizontal.hasClients &&
-                _horizontal.position.hasContentDimensions
-            ? _horizontal.position.maxScrollExtent
-            : 0.0;
-        _horizontalFraction = max > 0
-            ? (_horizontal.offset / max).clamp(0.0, 1.0)
-            : 0.5;
+        _horizontalFraction ??= _currentHorizontalFraction();
         if (_jumpTo == null &&
             _anchor == null &&
             previous != null &&
@@ -364,6 +384,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
             controller: _horizontal,
             notificationPredicate: (n) => n.metrics.axis == Axis.horizontal,
             child: SingleChildScrollView(
+              key: const ValueKey('external-reader-horizontal-scroll'),
               controller: _horizontal,
               primary: false,
               scrollDirection: Axis.horizontal,

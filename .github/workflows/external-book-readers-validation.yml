@@ -2,22 +2,8 @@ name: External Book Readers Validation
 on:
   push:
     branches: [feature/external-book-readers]
-    paths:
-      - 'lib/plugins/**'
-      - 'lib/external_reader/**'
-      - 'lib/printing/print_preview_controller.dart'
-      - 'lib/printing/direct_print_source.dart'
-      - 'lib/printing/view/printing_screen.dart'
-      - 'lib/tabs/**'
-      - 'lib/bookmarks/**'
-      - 'lib/history/**'
-      - 'lib/widgets/navigation/reader_page_number_field.dart'
-      - 'lib/pdf_book/view/pdf_page_number_display.dart'
-      - 'lib/navigation/view/tab_visuals.dart'
-      - 'lib/library/view/otzar_book_dialog.dart'
-      - 'test/**'
-      - 'docs/plugin-sdk/**'
-      - '.github/workflows/external-book-readers-validation.yml'
+    # The branch is dedicated to this feature. Shared dependencies, build
+    # tooling and configuration must trigger validation too.
   workflow_dispatch:
 permissions:
   contents: read
@@ -88,6 +74,10 @@ jobs:
           lib/external_reader/external_reader_layout.dart
           lib/external_reader/external_raster_window.dart
           lib/external_reader/external_continuous_view.dart
+          lib/book_common/models/reading_history_stacks.dart
+          lib/pdf_book/utils/pdf_spread_layout.dart
+          lib/pdf_book/utils/pdf_book_layout.dart
+          lib/widgets/misc/touch_pinch_scale_recognizer.dart
           lib/widgets/navigation/reader_page_number_field.dart
           lib/pdf_book/view/pdf_page_number_display.dart
           test/pdf_book/pdf_page_number_display_test.dart
@@ -142,6 +132,10 @@ jobs:
           test/bookmarks/bookmark_screen_target_kind_test.dart
           test/tabs/reading_screen_regression_test.dart
           test/pdf_book/pdf_page_number_display_test.dart
+          test/pdf_book/pdf_spread_layout_test.dart
+          test/pdf_book/book_view_layout_strategy_test.dart
+          test/widgets/misc/touch_pinch_scale_recognizer_test.dart
+          test/tabs/models/reading_navigation_history_persistence_test.dart
           test/tabs/models/tab_decoder_test.dart
           test/navigation/tab_type_icon_data_test.dart
           test/plugins/services/external_book_actions_test.dart
