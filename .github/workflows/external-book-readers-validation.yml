@@ -6,6 +6,8 @@ on:
       - 'lib/plugins/**'
       - 'lib/external_reader/**'
       - 'lib/printing/print_preview_controller.dart'
+      - 'lib/printing/direct_print_source.dart'
+      - 'lib/printing/view/printing_screen.dart'
       - 'lib/tabs/**'
       - 'lib/bookmarks/**'
       - 'lib/history/**'
@@ -65,6 +67,9 @@ jobs:
           flutter analyze
           lib/external_reader/external_page_reader.dart
           lib/printing/print_preview_controller.dart
+          lib/printing/direct_print_source.dart
+          lib/printing/view/printing_screen.dart
+          test/printing/printing_screen_file_export_test.dart
           test/printing/print_preview_controller_test.dart
           lib/external_reader/external_reader_storage_settings.dart
           lib/plugins/view/plugin_settings_screen.dart
@@ -125,6 +130,7 @@ jobs:
           test/external_reader/external_reader_storage_settings_test.dart
           test/external_reader/external_reader_test.dart
           test/printing/print_preview_controller_test.dart
+          test/printing/printing_screen_file_export_test.dart
           test/tabs/reading_screen_regression_test.dart
           test/pdf_book/pdf_page_number_display_test.dart
           test/tabs/models/tab_decoder_test.dart

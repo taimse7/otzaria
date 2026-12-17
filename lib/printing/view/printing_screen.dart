@@ -39,6 +39,7 @@ import 'package:otzaria/printing/print_pdf_file_cache.dart';
 import 'package:otzaria/printing/print_layout_queue.dart';
 import 'package:otzaria/printing/pdf_export_cancellation.dart';
 import 'package:otzaria/printing/print_preview_controller.dart';
+import 'package:otzaria/printing/direct_print_source.dart';
 import 'package:opentype_shaper/opentype_shaper.dart';
 import 'package:otzaria/printing/shaped_text/pdf_shaped_font.dart';
 import 'package:otzaria/printing/shaped_text/shaper_font_scope.dart';
@@ -99,6 +100,7 @@ typedef _PdfFileExport = ({
   int startPage,
   int? endPage,
   bool hasPageRange,
+  DirectPrintQuality directQuality,
   String signature,
 });
 
@@ -178,6 +180,9 @@ class PrintingScreen extends StatefulWidget {
   final Future<Uint8List> Function(PdfPageFormat format)? createPdfOverride;
   final PrintPdfOverrideCache pdfOverrideCache;
 
+  /// Native page source: preview directly, export only the selected range.
+  final DirectPrintSource? directPrintSource;
+
   /// מצלם גרסת נתונים לפלט ובודק אותה לפני מסירה למדפסת או ליעד השמירה.
   final Future<void Function()> Function()? capturePdfOutputValidity;
 
@@ -230,6 +235,7 @@ class PrintingScreen extends StatefulWidget {
     required this.data,
     this.createPdfOverride,
     this.pdfOverrideCache = PrintPdfOverrideCache.reusable,
+    this.directPrintSource,
     this.capturePdfOutputValidity,
     this.pdfFilePath,
     this.mobileExportService,
@@ -253,7 +259,10 @@ class PrintingScreen extends StatefulWidget {
     this.preservePrebuiltLineBreaks = false,
     this.documentTitle,
     this.protection,
-  }) : assert(createPdfOverride == null || pdfFilePath == null);
+  }) : assert(createPdfOverride == null || pdfFilePath == null),
+       assert(directPrintSource == null ||
+           (createPdfOverride == null && pdfFilePath == null &&
+               capturePdfOutputValidity == null));
 
   /// בבדיקות: מקבל את בלוקי הטקסט שנבנו לטווח ההדפסה.
   @visibleForTesting
@@ -276,7 +285,15 @@ class PrintingScreen extends StatefulWidget {
 
 class _PrintingScreenState extends State<PrintingScreen> {
   bool get _isPdfSource =>
-      widget.pdfFilePath != null || widget.createPdfOverride != null;
+      widget.pdfFilePath != null || widget.createPdfOverride != null ||
+      widget.directPrintSource != null;
+
+  DirectPrintQuality _directQuality = DirectPrintQuality.regular;
+  int _directSourceRevision = 0;
+
+  Future<void Function()> Function()? get _captureOutputValidity =>
+      widget.directPrintSource?.captureOutputValidity ??
+      widget.capturePdfOutputValidity;
 
   /// מתחת לרוחב הזה פאנל ההגדרות עובר מתחת לתצוגה המקדימה.
   bool _isNarrowLayout(BuildContext context) =>
@@ -556,7 +573,11 @@ class _PrintingScreenState extends State<PrintingScreen> {
     if (commentatorsChanged) {
       _selectedCommentators = List.of(widget.activeCommentators);
     }
-    if (oldWidget.pdfFilePath != widget.pdfFilePath ||
+    final directSourceChanged =
+        !identical(oldWidget.directPrintSource, widget.directPrintSource);
+    if (directSourceChanged) _directSourceRevision++;
+    if (directSourceChanged ||
+        oldWidget.pdfFilePath != widget.pdfFilePath ||
         oldWidget.createPdfOverride != widget.createPdfOverride ||
         oldWidget.pdfOverrideCache != widget.pdfOverrideCache ||
         (!_isPdfSource && oldWidget.data != widget.data) ||
@@ -861,6 +882,21 @@ class _PrintingScreenState extends State<PrintingScreen> {
         !mounted || _preview.isStopped || generation != _renderGeneration;
     if (stale()) return false;
     try {
+      final direct = widget.directPrintSource;
+      if (direct != null) {
+        await _preview.loadDirect(
+          direct.openPreview,
+          startPage: _pdfStartPage,
+          endPage: computePdfPrintEndPage(
+            isPdfMode: true,
+            pdfEndPage: _pdfEndPage,
+            totalPdfPages: _totalPdfPages,
+          ),
+          isStale: stale,
+          onPageCount: _updatePdfPageCount,
+        );
+        return !stale() && !_preview.failed;
+      }
       final base = await _createBasePdf(format);
       if (stale()) {
         await base.dispose();
@@ -907,6 +943,28 @@ class _PrintingScreenState extends State<PrintingScreen> {
   }
 
   Future<Uint8List> _createOutputPdf(PdfPageFormat format) async {
+    final direct = widget.directPrintSource;
+    if (direct != null) {
+      final plan = _captureFileExport(formatOverride: format);
+      final cancellation = _exportCancellation ?? PdfExportCancellationToken();
+      final ownsCancellation = _exportCancellation == null;
+      try {
+        final validate = await direct.captureOutputValidity();
+        final temp = await Directory.systemTemp.createTemp('otzaria-direct-print-');
+        return await withPdfFileCleanup(() async {
+          final path = p.join(temp.path, 'output.pdf');
+          await _writeDirectOutput(plan, cancellation, path, direct);
+          // The platform printer API requires bytes. Desktop file export
+          // bypasses this path and writes directly to its staging file.
+          final bytes = await File(path).readAsBytes();
+          _checkFileExport(plan, cancellation);
+          validate();
+          return bytes;
+        }, () => temp.delete(recursive: true));
+      } finally {
+        if (ownsCancellation) cancellation.dispose();
+      }
+    }
     final pagesPerSheet = _pagesPerSheet;
     final sheetFormat = _effectivePageFormat(format);
     final isPdfMode = _isPdfSource;
@@ -922,7 +980,7 @@ class _PrintingScreenState extends State<PrintingScreen> {
       totalPages: _totalPdfPages,
     );
 
-    final captureValidity = widget.capturePdfOutputValidity;
+    final captureValidity = _captureOutputValidity;
     final validate = captureValidity == null ? null : await captureValidity();
     final base = await _createBasePdf(format);
     final bytes = await withPdfFileCleanup(() async {
@@ -953,10 +1011,17 @@ class _PrintingScreenState extends State<PrintingScreen> {
     return bytes;
   }
 
-  String _exportSignature(PdfPageFormat format) =>
-      '${widget.pdfFilePath}|${_baseCacheKey(format)}';
+  String _exportSignature(PdfPageFormat format) {
+    if (widget.directPrintSource != null) {
+      return 'direct|$_directSourceRevision|${identityHashCode(widget.directPrintSource)}|'
+          '$_pdfStartPage|$_pdfEndPage|$_pagesPerSheet|${_directQuality.name}|'
+          '${orientation.name}|${format.width}x${format.height}';
+    }
+    return '${widget.pdfFilePath}|${_baseCacheKey(format)}';
+  }
 
-  _PdfFileExport _captureFileExport() {
+  _PdfFileExport _captureFileExport({PdfPageFormat? formatOverride}) {
+    final outputFormat = formatOverride ?? format;
     final isPdfMode = _isPdfSource;
     final startPage = isPdfMode ? _pdfStartPage : 1;
     final endPage = computePdfPrintEndPage(
@@ -965,8 +1030,8 @@ class _PrintingScreenState extends State<PrintingScreen> {
       totalPdfPages: _totalPdfPages,
     );
     return (
-      format: format,
-      sheetFormat: _effectivePageFormat(format),
+      format: outputFormat,
+      sheetFormat: _effectivePageFormat(outputFormat),
       pagesPerSheet: _pagesPerSheet,
       startPage: startPage,
       endPage: endPage,
@@ -975,7 +1040,8 @@ class _PrintingScreenState extends State<PrintingScreen> {
         endPage: endPage,
         totalPages: _totalPdfPages,
       ),
-      signature: _exportSignature(format),
+      directQuality: _directQuality,
+      signature: _exportSignature(outputFormat),
     );
   }
 
@@ -1002,6 +1068,11 @@ class _PrintingScreenState extends State<PrintingScreen> {
     String stagingPath,
   ) async {
     _checkFileExport(plan, cancellation);
+    final direct = widget.directPrintSource;
+    if (direct != null) {
+      await _writeDirectOutput(plan, cancellation, stagingPath, direct);
+      return;
+    }
     final base = await _createBasePdf(plan.format);
     await withPdfFileCleanup(() async {
       _checkFileExport(plan, cancellation);
@@ -1048,6 +1119,71 @@ class _PrintingScreenState extends State<PrintingScreen> {
       }
       _checkFileExport(plan, cancellation);
     }, base.dispose);
+  }
+
+  Future<void> _writeDirectOutput(
+    _PdfFileExport plan,
+    PdfExportCancellationToken cancellation,
+    String stagingPath,
+    DirectPrintSource source,
+  ) async {
+    _checkFileExport(plan, cancellation);
+    final end = plan.endPage;
+    if (_totalPdfPages < 1 || end == null || plan.startPage < 1 ||
+        end < plan.startPage || end > _totalPdfPages) {
+      throw StateError('Invalid direct print page range');
+    }
+    final validate = await source.captureOutputValidity();
+    await _withRasterLock(() async {
+      _checkFileExport(plan, cancellation);
+      validate();
+      final temp = plan.pagesPerSheet > 1
+          ? await Directory.systemTemp.createTemp('otzaria-direct-sheets-')
+          : null;
+      final sourcePath = temp == null
+          ? stagingPath : p.join(temp.path, 'range.pdf');
+      await withPdfFileCleanup(() async {
+        await source.writePdfRange(
+          startPage: plan.startPage,
+          endPage: end,
+          quality: plan.directQuality,
+          outputPath: sourcePath,
+          cancellation: cancellation,
+        );
+        _checkFileExport(plan, cancellation);
+        validate();
+        final doc = await PrintPdfSource.file(sourcePath)
+            .open(useProgressiveLoading: true);
+        await withPdfFileCleanup(() async {
+          if (doc.pages.length != end - plan.startPage + 1) {
+            throw StateError('Direct print exporter returned the wrong page range');
+          }
+          _checkFileExport(plan, cancellation);
+          if (temp != null) {
+            final (rows, cols) = switch (plan.pagesPerSheet) {
+              2 => (1, 2),
+              4 => (2, 2),
+              _ => throw StateError('Unsupported direct print sheet layout'),
+            };
+            await composePdfSheetsToFile(
+              doc,
+              outputPath: stagingPath,
+              firstIndex: 0,
+              lastIndex: doc.pages.length - 1,
+              rows: rows,
+              cols: cols,
+              sheetWidth: plan.sheetFormat.width,
+              sheetHeight: plan.sheetFormat.height,
+              cancellationToken: cancellation,
+            );
+          }
+        }, doc.dispose);
+        _checkFileExport(plan, cancellation);
+        validate();
+      }, () async {
+        if (temp != null) await temp.delete(recursive: true);
+      });
+    }, 'direct-print');
   }
 
   PdfPageFormat _effectivePageFormat(PdfPageFormat format) {
@@ -1985,6 +2121,8 @@ class _PrintingScreenState extends State<PrintingScreen> {
   Future<void> _performDestinationAction(BuildContext context) async {
     // Guard before the first await, including the protection/password dialogs.
     if (_destinationActionPending) return;
+    if (widget.directPrintSource != null &&
+        (_totalPdfPages == 0 || _preview.failed)) return;
     final requested = _destination;
     final route = ModalRoute.of(context);
     if (route != null) dismissAnchoredAppMenus(route);
@@ -2128,7 +2266,7 @@ class _PrintingScreenState extends State<PrintingScreen> {
           if (target == null || _fileExportCancelled(plan, cancellation)) {
             return false;
           }
-          final captureValidity = widget.capturePdfOutputValidity;
+          final captureValidity = _captureOutputValidity;
           final validate = captureValidity == null
               ? null
               : await captureValidity();
@@ -2223,7 +2361,7 @@ class _PrintingScreenState extends State<PrintingScreen> {
       operation = service.start(
         fileName: fileName,
         producer: (path) async {
-          final captureValidity = widget.capturePdfOutputValidity;
+          final captureValidity = _captureOutputValidity;
           final validate = captureValidity == null
               ? null
               : await captureValidity();
@@ -2524,7 +2662,8 @@ class _PrintingScreenState extends State<PrintingScreen> {
                   if (isCustomPdfMode) {
                     return _PrintLayout(
                       narrow: _isNarrowLayout(context),
-                      settingsEnabled: _exportCancellation == null,
+                      settingsEnabled: _exportCancellation == null &&
+                          (widget.directPrintSource == null || !_destinationActionPending),
                       preview: _buildImagePreview(colorScheme),
                       settings: _buildCustomPdfSettings(colorScheme),
                       footer: _buildPrintExportFooter(context),
@@ -2572,6 +2711,29 @@ class _PrintingScreenState extends State<PrintingScreen> {
   /// הגדרות ההדפסה של PDF מוכן: טווח עמודים והגדרות דף.
   List<Widget> _buildCustomPdfSettings(ColorScheme colorScheme) => [
     _buildDestinationCard(context),
+    if (widget.directPrintSource != null)
+      PrintingSectionCard(
+        title: 'איכות הפלט',
+        icon: FluentIcons.options_24_regular,
+        children: [
+          PrintingDropdownRow(
+            label: 'איכות',
+            child: AppDropdownField<DirectPrintQuality>(
+              value: _directQuality,
+              entries: const [
+                AppMenuEntry(value: DirectPrintQuality.regular,
+                    label: 'רגילה — קובץ קטן'),
+                AppMenuEntry(value: DirectPrintQuality.high,
+                    label: 'איכות גבוהה'),
+              ],
+              onSelected: (value) {
+                if (value == null || _destinationActionPending) return;
+                setState(() => _directQuality = value);
+              },
+            ),
+          ),
+        ],
+      ),
     if (_totalPdfPages > 0) ...[
       PrintingSectionCard(
         title: 'טווח עמודים',
@@ -2983,7 +3145,8 @@ class _PrintingScreenState extends State<PrintingScreen> {
                     icon: isPrint
                         ? FluentIcons.print_24_regular
                         : FluentIcons.save_24_regular,
-                    onPressed: () => _performDestinationAction(context),
+                    onPressed: widget.directPrintSource != null && _totalPdfPages == 0
+                        ? null : () => _performDestinationAction(context),
                   ),
           ),
         ],

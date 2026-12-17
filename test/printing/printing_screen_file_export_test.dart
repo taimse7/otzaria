@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:bloc_test/bloc_test.dart';
 import 'package:file_picker/file_picker.dart';
@@ -13,6 +14,10 @@ import 'package:otzaria/core/windowing/dialog_owner.dart';
 import 'package:otzaria/migration/database/repository/seforim_repository.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/printing/view/printing_screen.dart';
+import 'package:otzaria/printing/direct_print_source.dart';
+import 'package:otzaria/printing/print_preview_controller.dart';
+import 'package:otzaria/printing/pdf_export_cancellation.dart';
+import 'package:otzaria/widgets/misc/app_menu_exports.dart';
 import 'package:otzaria/printing/view/widgets/printing_widgets.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:otzaria/settings/engine/settings_bloc.dart';
@@ -118,6 +123,71 @@ class _FolderPicker extends FilePickerPlatform with MockPlatformInterfaceMixin {
   }
 }
 
+class _DirectPrintSource implements DirectPrintSource {
+  final previewPages = <int>[];
+  final exports = <({int start, int end, DirectPrintQuality quality})>[];
+  int closedPreviews = 0;
+
+  @override
+  Future<DirectPrintPreviewDocument> openPreview() async => _DirectPreview(this);
+
+  @override
+  Future<void Function()> captureOutputValidity() async => () {};
+
+  @override
+  Future<void> writePdfRange({
+    required int startPage,
+    required int endPage,
+    required DirectPrintQuality quality,
+    required String outputPath,
+    required PdfExportCancellationToken cancellation,
+  }) async {
+    exports.add((start: startPage, end: endPage, quality: quality));
+    final pdf = pw.Document();
+    for (var page = startPage; page <= endPage; page++) {
+      pdf.addPage(pw.Page(build: (_) => pw.Text('direct page $page')));
+    }
+    if (cancellation.isCancelled) throw const PdfExportCancelledException();
+    await File(outputPath).writeAsBytes(await pdf.save());
+  }
+}
+
+class _DirectPreview implements DirectPrintPreviewDocument {
+  _DirectPreview(this.source);
+  final _DirectPrintSource source;
+
+  @override
+  int get pageCount => 500;
+
+  @override
+  ui.Size get estimatedPageSize => const ui.Size(200, 300);
+
+  @override
+  Future<ui.Size> measurePage(int page) async => estimatedPageSize;
+
+  @override
+  Future<ui.Image> renderPage(int page, {
+    required int width,
+    required int height,
+    required bool Function() isCancelled,
+  }) async {
+    source.previewPages.add(page);
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const ui.Color(0xffffffff), ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(width, height);
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    source.closedPreviews++;
+  }
+}
+
 Future<void> _waitFor(WidgetTester tester, bool Function() done) async {
   for (var i = 0; i < 600 && !done(); i++) {
     await tester.runAsync(
@@ -220,6 +290,7 @@ void main() {
     bool isBookView = false,
     bool text = false,
     TextBook? book,
+    DirectPrintSource? directSource,
   }) async {
     tester.view.physicalSize = const Size(1600, 1200);
     tester.view.devicePixelRatio = 1;
@@ -264,7 +335,9 @@ void main() {
                             data: data,
                             bookId: 'stream-output',
                             book: book,
-                            pdfFilePath: create != null || text ? null : path,
+                            pdfFilePath: create != null || text || directSource != null
+                                ? null : path,
+                            directPrintSource: directSource,
                             createPdfOverride: createOverride,
                             initialPage: initialPage,
                             isBookView: isBookView,
@@ -380,6 +453,41 @@ void main() {
       PrintingPlatform.instance = previousPrinter;
     }
   });
+
+  for (final quality in DirectPrintQuality.values) {
+    testWidgets('direct print exports only selected pages with ${quality.name}', (
+      tester,
+    ) async {
+      final source = _DirectPrintSource();
+      await open(tester, directSource: source, initialPage: 2, isBookView: true);
+      await _waitFor(tester, () => source.closedPreviews > 0);
+      expect(source.previewPages, [2, 3]);
+      expect(source.exports, isEmpty);
+      final qualityField = find.byType(AppDropdownField<DirectPrintQuality>);
+      expect(qualityField, findsOneWidget);
+      tester.widget<AppDropdownField<DirectPrintQuality>>(qualityField)
+          .onSelected?.call(quality);
+      await tester.pump();
+      expect(source.exports, isEmpty);
+      await tester.tap(find.text('שמירה'));
+      await chooseName(tester);
+      await _waitFor(tester, () => closed);
+      expect(saved, isTrue);
+      expect(source.exports, [(start: 2, end: 3, quality: quality)]);
+      expect(picker.byteSaves, 0);
+      await dispose(tester);
+      final document = await _settle(
+        tester, PdfDocument.openFile('${output.path}/stream-output.pdf'),
+      );
+      try {
+        expect(document.pages, hasLength(2));
+        final text = await _settle(tester, document.pages.first.loadText());
+        expect(text!.fullText, contains('direct page 2'));
+      } finally {
+        await _settle(tester, document.dispose());
+      }
+    });
+  }
 
   testWidgets('an unchanged file is copied without the byte save API', (
     tester,
