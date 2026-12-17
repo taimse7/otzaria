@@ -139,7 +139,7 @@ class ExternalReaderTab extends OpenedTab {
     'fitWidth': fitWidth,
     'zoom': zoom,
     if (scrollAnchor != null) 'scrollAnchor': _anchorJson(scrollAnchor!),
-    if (navigationHistoryToJson() case final history?) 'navigationHistory': history,
+    'navigationHistory': ?navigationHistoryToJson(),
     'isPinned': isPinned,
     'historySlot': ?historySlot,
   };

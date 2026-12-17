@@ -227,12 +227,15 @@ void main() {
 
   test('external navigation uses bounded shared history and survives clone', () {
     final tab = ExternalReaderTab(readerId: 'test.reader', request: request(101));
+    expect(tab.toJson(), isNot(contains('navigationHistory')));
+    expect(tab.toJson(), isNot(contains('historySlot')));
     for (var page = 2; page <= 80; page++) {
       tab.rememberNavigation();
       tab.pageNumber = page;
     }
     final json = readingTabNavigationHistory(tab)!;
     expect(json['back'], hasLength(20));
+    expect(tab.toJson()['navigationHistory'], json);
     final restored = tab.clone();
     expect(restored.takePreviousPage(100), 79);
     restored.pageNumber = 79;
