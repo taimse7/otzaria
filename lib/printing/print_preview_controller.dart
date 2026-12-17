@@ -9,7 +9,31 @@ import 'print_pdf_source.dart';
 
 typedef _ImageKey = ({int page, bool thumbnail});
 typedef _ImageSize = ({int width, int height});
-typedef _CachedImage = ({ui.Image image, PdfImageCacheEntry entry});
+typedef _CachedImage = ({
+  ui.Image image,
+  PdfImageCacheEntry entry,
+  _ImageSize requestedSize,
+});
+
+/// A trusted, read-only preview document. Indices are one-based source pages.
+/// Implementations must render within both requested pixel bounds, return
+/// caller-owned images, and release all native handles in close().
+abstract interface class DirectPrintPreviewDocument {
+  int get pageCount;
+  ui.Size get estimatedPageSize;
+  Future<ui.Size> measurePage(int page);
+  Future<ui.Image?> renderPage(
+    int page, {
+    required int width,
+    required int height,
+    required bool Function() isCancelled,
+  });
+  Future<void> close();
+}
+
+/// Open a fresh read-only lease for each serialized preview operation.
+/// No intermediate PDF or whole-book rasterization is needed.
+typedef DirectPrintPreviewSource = Future<DirectPrintPreviewDocument> Function();
 
 /// תצוגה מדורגת עם מטמון LRU מוגבל, בלי להחזיק מסמך פתוח בין פעולות.
 class PrintPreviewController extends ChangeNotifier {
@@ -27,6 +51,7 @@ class PrintPreviewController extends ChangeNotifier {
   final _images = <_ImageKey, _CachedImage>{};
   List<ui.Size> _pageSizes = const [];
   PrintPdfSource? _source;
+  DirectPrintPreviewSource? _directSource;
   int _firstPage = 0;
   int _generation = 0;
   int _window = 0;
@@ -58,6 +83,7 @@ class PrintPreviewController extends ChangeNotifier {
     _generation++;
     _cancelRender();
     _source = null;
+    _directSource = null;
   }
 
   @visibleForTesting
@@ -77,6 +103,7 @@ class PrintPreviewController extends ChangeNotifier {
     _window++;
     _cancelRender();
     _source = null;
+    _directSource = null;
     _pageSizes = const [];
     _cells = pagesPerSheet;
     _visibleSheets = {0};
@@ -133,6 +160,57 @@ class PrintPreviewController extends ChangeNotifier {
       }
     });
   }
+
+  /// Load source metadata without converting the document to PDF. As with the
+  /// regular PDF path, subsequent windows acquire and close their own lease.
+  Future<void> loadDirect(
+    DirectPrintPreviewSource source, {
+    required int startPage,
+    required int? endPage,
+    required bool Function() isStale,
+    required void Function(int) onPageCount,
+  }) async {
+    final generation = _generation;
+    bool stale() => isStopped || generation != _generation || isStale();
+    await serialize(() async {
+      if (stale()) return;
+      DirectPrintPreviewDocument? document;
+      try {
+        document = await source();
+        if (stale()) return;
+        final count = document.pageCount;
+        final estimate = document.estimatedPageSize;
+        if (count < 1 || count > 100000 || !_validDirectSize(estimate)) {
+          throw const FormatException('Invalid direct print page layout');
+        }
+        onPageCount(count);
+        if (stale()) return;
+        _firstPage = (startPage - 1).clamp(0, count - 1);
+        final last = ((endPage ?? count) - 1).clamp(_firstPage, count - 1);
+        _pageSizes = List.filled(last - _firstPage + 1, estimate);
+        _directSource = source;
+        notifyListeners();
+        if (!stale()) await _renderDirectWindow(document, generation);
+      } catch (error, stack) {
+        if (!stale()) _fail(error, stack);
+      } finally {
+        try {
+          await document?.close();
+        } catch (error, stack) {
+          if (!stale()) _fail(error, stack);
+        }
+        if (!stale()) {
+          _busy = false;
+          notifyListeners();
+        }
+      }
+    });
+  }
+
+  static bool _validDirectSize(ui.Size size) =>
+      size.width.isFinite && size.height.isFinite &&
+      size.width >= 1 && size.height >= 1 &&
+      size.width <= 1000000 && size.height <= 1000000;
 
   void showSheets(Set<int> sheets, {bool thumbnails = false}) {
     if (isStopped || pageCount == 0) return;
@@ -193,33 +271,41 @@ class PrintPreviewController extends ChangeNotifier {
   }
 
   void _queueWindow() {
-    if (_queued || _source == null || isStopped) return;
+    if (_queued || (_source == null && _directSource == null) || isStopped) return;
     final wanted = _wantedImages();
     final targets = _targetSizes(wanted);
     if (wanted.every((key) {
-      final image = _images[key]?.image;
-      final target = targets[key]!;
-      return image != null &&
-          image.width >= target.width &&
-          image.height >= target.height;
+      return _images[key]?.requestedSize == targets[key];
     })) {
       return;
     }
     _queued = true;
     final generation = _generation;
-    final source = _source!;
+    final source = _source;
+    final directSource = _directSource;
     unawaited(
       serialize(() async {
         _queued = false;
         if (isStopped || generation != _generation) return;
         PdfDocument? document;
+        DirectPrintPreviewDocument? directDocument;
         try {
-          document = await source.open(useProgressiveLoading: true);
-          if (isStopped || generation != _generation) return;
-          await _renderWindow(document, generation);
+          if (directSource != null) {
+            directDocument = await directSource();
+            if (isStopped || generation != _generation) return;
+            if (directDocument.pageCount < _firstPage + pageCount) {
+              throw StateError('Direct print source page count changed');
+            }
+            await _renderDirectWindow(directDocument, generation);
+          } else {
+            document = await source!.open(useProgressiveLoading: true);
+            if (isStopped || generation != _generation) return;
+            await _renderWindow(document, generation);
+          }
         } catch (error, stack) {
           if (!isStopped && generation == _generation) _fail(error, stack);
         } finally {
+          await directDocument?.close();
           await document?.dispose();
         }
       }).catchError((Object error, StackTrace stack) {
@@ -236,11 +322,71 @@ class PrintPreviewController extends ChangeNotifier {
       for (final key in wanted) _firstPage + key.page,
     ]);
     if (stale()) return;
+    final sizes = {
+      for (final key in wanted)
+        key.page: document.pages[_firstPage + key.page].size,
+    };
+    await _renderPages(wanted, sizes, stale, (key, target) async {
+      final page = document.pages[_firstPage + key.page];
+      final token = page.createCancellationToken();
+      _cancellation = token;
+      try {
+        final rendered = await page.renderForDisplay(
+          width: target.width,
+          height: target.height,
+          fullWidth: target.width.toDouble(),
+          fullHeight: target.height.toDouble(),
+          backgroundColor: 0xffffffff,
+          cancellationToken: token,
+        );
+        if (token.isCanceled) {
+          rendered?.dispose();
+          return null;
+        }
+        return rendered;
+      } finally {
+        if (identical(_cancellation, token)) _cancellation = null;
+      }
+    });
+  }
+
+  Future<void> _renderDirectWindow(
+    DirectPrintPreviewDocument document, int generation,
+  ) async {
+    final window = _window;
+    bool stale() => isStopped || generation != _generation || window != _window;
+    final wanted = _wantedImages();
+    final sizes = <int, ui.Size>{};
+    for (final index in wanted.map((key) => key.page).toSet()) {
+      if (stale()) return;
+      final size = await document.measurePage(_firstPage + index + 1);
+      if (!_validDirectSize(size)) {
+        throw const FormatException('Invalid direct print page size');
+      }
+      sizes[index] = size;
+    }
+    if (stale()) return;
+    await _renderPages(wanted, sizes, stale, (key, target) =>
+      document.renderPage(
+        _firstPage + key.page + 1,
+        width: target.width,
+        height: target.height,
+        isCancelled: stale,
+      ),
+    );
+  }
+
+  /// One reservation/eviction policy for regular and direct source previews.
+  Future<void> _renderPages(
+    List<_ImageKey> wanted,
+    Map<int, ui.Size> sizes,
+    bool Function() stale,
+    Future<ui.Image?> Function(_ImageKey, _ImageSize) render,
+  ) async {
     var sizesChanged = false;
-    for (final key in wanted) {
-      final size = document.pages[_firstPage + key.page].size;
-      if (_pageSizes[key.page] == size) continue;
-      _pageSizes[key.page] = size;
+    for (final item in sizes.entries) {
+      if (_pageSizes[item.key] == item.value) continue;
+      _pageSizes[item.key] = item.value;
       sizesChanged = true;
     }
     if (sizesChanged) notifyListeners();
@@ -249,9 +395,7 @@ class PrintPreviewController extends ChangeNotifier {
     for (final item in _images.entries.toList()) {
       final cached = item.value;
       final target = targets[item.key];
-      if (target != null &&
-          (cached.image.width != target.width ||
-              cached.image.height != target.height)) {
+      if (target != null && cached.requestedSize != target) {
         _images.remove(item.key);
         cached.entry.dispose();
         cached.image.dispose();
@@ -262,27 +406,21 @@ class PrintPreviewController extends ChangeNotifier {
     for (final key in wanted) {
       if (stale()) return;
       if (_images.containsKey(key)) continue;
-      final page = document.pages[_firstPage + key.page];
-      final (:width, :height) = targets[key]!;
+      final target = targets[key]!;
+      final (:width, :height) = target;
       final reservation = _budget.tryReserve(width * height * 12);
       if (reservation == null) continue;
-      final token = page.createCancellationToken();
-      _cancellation = token;
       ui.Image? rendered;
       try {
-        rendered = await page.renderForDisplay(
-          width: width,
-          height: height,
-          fullWidth: width.toDouble(),
-          fullHeight: height.toDouble(),
-          backgroundColor: 0xffffffff,
-          cancellationToken: token,
-        );
-        if (stale() || token.isCanceled) return;
+        rendered = await render(key, target);
+        if (stale()) return;
         if (rendered == null) {
-          throw StateError('PDF page could not be rendered');
+          throw StateError('Print page could not be rendered');
         }
         final image = rendered;
+        if (image.width > width || image.height > height) {
+          throw StateError('Print preview exceeded requested raster bounds');
+        }
         final entry = reservation.commit(
           retainedBytes: image.width * image.height * 8,
           isPinned: true,
@@ -292,13 +430,12 @@ class PrintPreviewController extends ChangeNotifier {
           },
         );
         if (entry == null) continue;
-        _images[key] = (image: image, entry: entry);
+        _images[key] = (image: image, entry: entry, requestedSize: target);
         rendered = null;
         notifyListeners();
       } finally {
         rendered?.dispose();
         reservation.dispose();
-        if (identical(_cancellation, token)) _cancellation = null;
       }
     }
   }
@@ -384,6 +521,7 @@ class PrintPreviewController extends ChangeNotifier {
     _generation++;
     _cancelRender();
     _source = null;
+    _directSource = null;
     _clearImages();
     _budget.dispose();
     super.dispose();

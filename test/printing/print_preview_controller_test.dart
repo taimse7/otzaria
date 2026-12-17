@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/printing/print_pdf_source.dart';
@@ -108,6 +109,68 @@ class _Source extends PrintPdfSource {
     documents.add(doc);
     return doc;
   }
+}
+
+class _DirectSource {
+  final measured = <int>[];
+  final rendered = <int>[];
+  final documents = <_DirectDocument>[];
+  Completer<void>? entered;
+  Completer<void>? release;
+  ui.Image? lastImage;
+  bool oversize = false;
+
+  Future<DirectPrintPreviewDocument> open() async {
+    expect(documents.every((document) => document.closed), isTrue);
+    final document = _DirectDocument(this);
+    documents.add(document);
+    return document;
+  }
+}
+
+class _DirectDocument implements DirectPrintPreviewDocument {
+  _DirectDocument(this.source);
+  final _DirectSource source;
+  bool closed = false;
+
+  @override
+  int get pageCount => 10000;
+
+  @override
+  ui.Size get estimatedPageSize => const ui.Size(100, 140);
+
+  @override
+  Future<ui.Size> measurePage(int page) async {
+    expect(closed, isFalse);
+    source.measured.add(page);
+    return page.isEven ? const ui.Size(140, 100) : estimatedPageSize;
+  }
+
+  @override
+  Future<ui.Image> renderPage(
+    int page, {
+    required int width,
+    required int height,
+    required bool Function() isCancelled,
+  }) async {
+    expect(closed, isFalse);
+    source.rendered.add(page);
+    source.entered?.complete();
+    await source.release?.future;
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const ui.Color(0xffffffff), ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    try {
+      return source.lastImage = picture.toImageSync(
+        source.oversize ? width + 1 : width, height,
+      );
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  @override
+  Future<void> close() async => closed = true;
 }
 
 void main() {
@@ -220,6 +283,67 @@ void main() {
     expect(preview.cachedImageCount, 0);
     expect(preview.estimatedBytes, 0);
     expect(source.documents.single.closed, isTrue);
+  });
+
+  test('direct preview reads only visible source pages, not the whole book', () async {
+    final queue = _Queue();
+    final source = _DirectSource();
+    final preview = PrintPreviewController(serialize: queue.run);
+    addTearDown(preview.dispose);
+    preview.reset(pagesPerSheet: 1);
+    await preview.loadDirect(
+      source.open, startPage: 500, endPage: 9999,
+      isStale: () => false, onPageCount: (count) => expect(count, 10000),
+    );
+    expect(preview.pageCount, 9500);
+    expect(source.measured, [500, 501]);
+    expect(source.rendered, [500, 501]);
+    expect(preview.pageSize(0), const ui.Size(140, 100));
+    expect(source.documents.single.closed, isTrue);
+
+    preview.showSheets({100});
+    await queue.idle;
+    expect(source.rendered, [500, 501, 600, 599, 601]);
+    expect(preview.image(100), isNotNull);
+    expect(source.documents.every((document) => document.closed), isTrue);
+  });
+
+  test('direct preview discards late results and closes its source lease', () async {
+    final queue = _Queue();
+    final source = _DirectSource()
+      ..entered = Completer<void>()
+      ..release = Completer<void>();
+    final preview = PrintPreviewController(serialize: queue.run);
+    addTearDown(preview.dispose);
+    preview.reset(pagesPerSheet: 1);
+    final pending = preview.loadDirect(
+      source.open, startPage: 1, endPage: 10,
+      isStale: () => false, onPageCount: (_) {},
+    );
+    await source.entered!.future;
+    preview.reset(pagesPerSheet: 1);
+    source.release!.complete();
+    await pending;
+    expect(source.lastImage!.debugDisposed, isTrue);
+    expect(source.documents.single.closed, isTrue);
+    expect(preview.cachedImageCount, 0);
+    expect(preview.estimatedBytes, 0);
+  });
+
+  test('direct preview rejects over-bound images and releases their memory', () async {
+    final queue = _Queue();
+    final source = _DirectSource()..oversize = true;
+    final preview = PrintPreviewController(serialize: queue.run);
+    addTearDown(preview.dispose);
+    preview.reset(pagesPerSheet: 1);
+    await preview.loadDirect(
+      source.open, startPage: 1, endPage: 1,
+      isStale: () => false, onPageCount: (_) {},
+    );
+    expect(preview.failed, isTrue);
+    expect(source.lastImage!.debugDisposed, isTrue);
+    expect(source.documents.single.closed, isTrue);
+    expect(preview.estimatedBytes, 0);
   });
 
   test('close cancels queued opening without entering native code', () async {
