@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:otzaria/tabs/models/reading_tab_history.dart';
@@ -902,6 +903,335 @@ void main() {
         closeTo(newRect.bottom + 4, 0.000001));
   });
 
+  test('focal anchor maps both axes to original page coordinates', () {
+    const sizes = [ui.Size(450, 800), ui.Size(1200, 500)];
+    final before = ExternalContinuousLayout(
+      pageSizes: sizes,
+      viewport: const Size(800, 600),
+      zoom: 1.5,
+    );
+    final after = ExternalContinuousLayout(
+      pageSizes: sizes,
+      viewport: const Size(1000, 500),
+      zoom: 3,
+      fitWidth: true,
+    );
+    final rect = before.pageRect(1);
+    final point = Offset(
+      rect.left + rect.width * 0.24,
+      rect.top + rect.height * 0.71,
+    );
+    final anchor = before.focalAnchorAt(point);
+    expect(anchor.vertical.page, 2);
+    expect(anchor.vertical.fraction, closeTo(0.71, 0.000001));
+    expect(anchor.horizontalFraction, closeTo(0.24, 0.000001));
+    final target = after.pageRect(1);
+    final mapped = after.pointForFocalAnchor(anchor);
+    expect(mapped.dx, closeTo(target.left + target.width * 0.24, 0.000001));
+    expect(mapped.dy, closeTo(target.top + target.height * 0.71, 0.000001));
+    final margin = before.focalAnchorAt(Offset(rect.left - 4, rect.top));
+    expect(margin.horizontalFraction, lessThan(0));
+    expect(after.pointForFocalAnchor(margin).dx, lessThan(target.left));
+  });
+
+  for (final direction in TextDirection.values) {
+    testWidgets('trackpad pinch anchors both axes and persists zoom ($direction)',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 800);
+      addTearDown(tester.view.reset);
+      final reader = _Reader(count: 5);
+      final registry = ExternalPageReaderRegistry()
+        ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+      final tab = ExternalReaderTab(
+        readerId: 'test.reader', request: request(101), pageNumber: 2,
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: Directionality(
+          textDirection: direction,
+          child: ExternalReaderScreen(tab: tab, registry: registry),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final page = find.byWidgetPredicate(
+        (widget) => widget is ExternalRasterPage && widget.page == 2,
+      );
+      Offset focalOfPage() {
+        final rect = tester.getRect(page);
+        return Offset(
+          rect.left + rect.width * 0.35,
+          rect.top + rect.height * 0.42,
+        );
+      }
+      final focal = focalOfPage();
+      final pad = TestPointer(11, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(pad.panZoomStart(focal));
+      await tester.sendEventToBinding(pad.panZoomUpdate(focal, scale: 1.4));
+      await tester.pumpAndSettle();
+      expect(tab.zoom, closeTo(1.4, 0.000001));
+      expect(focalOfPage().dx, closeTo(focal.dx, 1));
+      expect(focalOfPage().dy, closeTo(focal.dy, 1));
+
+      // Scale is cumulative. End before painting the final zoom update.
+      await tester.sendEventToBinding(pad.panZoomUpdate(focal, scale: 2));
+      await tester.sendEventToBinding(pad.panZoomEnd());
+      await tester.pumpAndSettle();
+      expect(tab.zoom, closeTo(2, 0.000001));
+      expect(tab.pageNumber, 2);
+      expect(focalOfPage().dx, closeTo(focal.dx, 1));
+      expect(focalOfPage().dy, closeTo(focal.dy, 1));
+      final restored = ExternalReaderTab.fromJson(tab.toJson());
+      expect(restored.zoom, 2);
+      expect(restored.scrollAnchor, tab.scrollAnchor);
+      restored.dispose();
+
+      final pinch = TestPointer(12, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(pinch.panZoomStart(focal));
+      await tester.sendEventToBinding(pinch.panZoomUpdate(focal, scale: 8));
+      await tester.pumpAndSettle();
+      expect(tab.zoom, 4);
+      await tester.sendEventToBinding(pinch.panZoomUpdate(focal, scale: 0.1));
+      await tester.sendEventToBinding(pinch.panZoomEnd());
+      await tester.pumpAndSettle();
+      expect(tab.zoom, 1);
+      expect(tab.pageNumber, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(reader.documents.single.closes, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('ordinary trackpad scroll does not zoom and explicit jump wins',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final reader = _Reader(count: 8);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(
+      readerId: 'test.reader', request: request(101), pageNumber: 2,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final scroll = find.byKey(const ValueKey('external-reader-vertical-scroll'));
+    final controller = tester.widget<SingleChildScrollView>(scroll).controller!;
+    final initialOffset = controller.offset;
+    final focal = tester.getCenter(find.byType(ExternalContinuousView));
+    final pan = TestPointer(21, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pan.panZoomStart(focal));
+    for (var step = 1; step <= 5; step++) {
+      await tester.sendEventToBinding(pan.panZoomUpdate(
+        focal, pan: Offset(0, -30.0 * step), scale: 1.0005,
+      ));
+      await tester.pump();
+    }
+    await tester.sendEventToBinding(pan.panZoomEnd());
+    await tester.pumpAndSettle();
+    expect(tab.zoom, 1);
+    expect(controller.offset, greaterThan(initialOffset));
+
+    final pinch = TestPointer(22, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pinch.panZoomStart(focal));
+    await tester.sendEventToBinding(pinch.panZoomUpdate(focal, scale: 1.5));
+    tab.requestPageNavigation(6);
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 6);
+    expect(tab.zoom, 1.5);
+    await tester.sendEventToBinding(pinch.panZoomUpdate(focal, scale: 3));
+    await tester.sendEventToBinding(pinch.panZoomEnd());
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 6);
+    expect(tab.zoom, 1.5);
+    final layout = ExternalContinuousLayout(
+      pageSizes: List.filled(8, const Size(600, 800)),
+      viewport: tester.getSize(find.byType(ExternalContinuousView)),
+      zoom: 1.5,
+    );
+    expect(controller.offset, closeTo(layout.offsetFor(6), 0.01));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('spread native trackpad pinch changes and persists magnification',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final reader = _Reader(count: 5);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(
+      readerId: 'test.reader', request: request(101),
+      pageNumber: 2, layoutMode: ExternalReaderLayoutMode.book,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final viewer = find.byType(InteractiveViewer);
+    final transform = tester.widget<InteractiveViewer>(viewer)
+        .transformationController!;
+    final focal = tester.getCenter(viewer);
+    final local = focal - tester.getTopLeft(viewer);
+    final scene = transform.toScene(local);
+    final pad = TestPointer(31, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pad.panZoomStart(focal));
+    for (final scale in [1.2, 1.5, 2.0]) {
+      await tester.sendEventToBinding(pad.panZoomUpdate(focal, scale: scale));
+      await tester.pump();
+    }
+    final peak = transform.value.getMaxScaleOnAxis();
+    expect(peak, greaterThan(1.2));
+    expect(peak, lessThanOrEqualTo(4));
+    expect(transform.toScene(local).dx, closeTo(scene.dx, 1));
+    expect(transform.toScene(local).dy, closeTo(scene.dy, 1));
+    await tester.sendEventToBinding(pad.panZoomUpdate(focal, scale: 1.4));
+    await tester.sendEventToBinding(pad.panZoomEnd());
+    await tester.pumpAndSettle();
+    final finalZoom = transform.value.getMaxScaleOnAxis();
+    expect(finalZoom, lessThan(peak));
+    expect(finalZoom, greaterThanOrEqualTo(1));
+    expect(tab.zoom, closeTo(finalZoom, 0.000001));
+    expect(tab.pageNumber, 2);
+    final pan = TestPointer(32, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pan.panZoomStart(focal));
+    for (var step = 1; step <= 4; step++) {
+      await tester.sendEventToBinding(pan.panZoomUpdate(
+        focal, pan: Offset(20.0 * step, 0),
+      ));
+      await tester.pump();
+    }
+    await tester.sendEventToBinding(pan.panZoomEnd());
+    await tester.pumpAndSettle();
+    expect(tab.zoom, closeTo(finalZoom, 0.000001));
+    expect(transform.value.getMaxScaleOnAxis(), closeTo(finalZoom, 0.000001));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hidden continuous reader rejects the remainder of an old pinch',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final reader = _Reader(count: 5);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(
+      readerId: 'test.reader', request: request(101), pageNumber: 2,
+    );
+    final active = ValueNotifier(true);
+    addTearDown(active.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: ValueListenableBuilder<bool>(
+        valueListenable: active,
+        builder: (_, visible, child) => TickerMode(
+          enabled: visible, child: child!,
+        ),
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final focal = tester.getCenter(find.byType(ExternalContinuousView));
+    final pad = TestPointer(41, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(pad.panZoomStart(focal));
+    await tester.sendEventToBinding(pad.panZoomUpdate(focal, scale: 1.5));
+    await tester.pumpAndSettle();
+    expect(tab.zoom, 1.5);
+    active.value = false;
+    await tester.pumpAndSettle();
+    expect(find.byType(RawImage), findsNothing);
+    active.value = true;
+    await tester.pumpAndSettle();
+    await tester.sendEventToBinding(pad.panZoomUpdate(focal, scale: 3));
+    await tester.sendEventToBinding(pad.panZoomEnd());
+    await tester.pumpAndSettle();
+    expect(tab.zoom, 1.5);
+    final fresh = TestPointer(42, PointerDeviceKind.trackpad);
+    await tester.sendEventToBinding(fresh.panZoomStart(focal));
+    await tester.sendEventToBinding(fresh.panZoomUpdate(focal, scale: 1.2));
+    await tester.sendEventToBinding(fresh.panZoomEnd());
+    await tester.pumpAndSettle();
+    expect(tab.zoom, closeTo(1.8, 0.000001));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('switching to a spread and back retains the continuous anchor',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final reader = _Reader(count: 6);
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'test.reader', provider: 'otzar', reader: reader);
+    final tab = ExternalReaderTab(
+      readerId: 'test.reader', request: request(101), pageNumber: 2, zoom: 2,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: ExternalReaderScreen(tab: tab, registry: registry),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final scroll = find.byKey(const ValueKey('external-reader-vertical-scroll'));
+    ScrollController controller() =>
+        tester.widget<SingleChildScrollView>(scroll).controller!;
+    final layout = ExternalContinuousLayout(
+      pageSizes: List.filled(6, const Size(600, 800)),
+      viewport: tester.getSize(find.byType(ExternalContinuousView)),
+      zoom: 2,
+    );
+    final rect = layout.pageRect(1);
+    final offset = rect.top + rect.height * 0.32;
+    controller().jumpTo(offset);
+    await tester.pumpAndSettle();
+    final anchor = tab.scrollAnchor;
+    expect(anchor, isNotNull);
+    final menu = find.byType(AppPopupMenuButton<ExternalReaderLayoutMode>);
+    void changeMode(ExternalReaderLayoutMode mode) =>
+        tester.widget<AppPopupMenuButton<ExternalReaderLayoutMode>>(menu)
+            .onSelected!(mode);
+    changeMode(ExternalReaderLayoutMode.book);
+    await tester.pumpAndSettle();
+    expect(tab.scrollAnchor, anchor);
+    changeMode(ExternalReaderLayoutMode.continuous);
+    await tester.pumpAndSettle();
+    expect(controller().offset, closeTo(offset, 0.01));
+    expect(tab.pageNumber, 2);
+    expect(tab.zoom, 2);
+    changeMode(ExternalReaderLayoutMode.book);
+    await tester.pumpAndSettle();
+    tab.requestPageNavigation(4);
+    await tester.pumpAndSettle();
+    expect(tab.scrollAnchor, isNull);
+    changeMode(ExternalReaderLayoutMode.continuous);
+    await tester.pumpAndSettle();
+    expect(tab.pageNumber, 4);
+    expect(controller().offset, closeTo(layout.offsetFor(4), 0.01));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('continuous view retains scroll anchor and prioritizes navigation',
       (tester) async {
     final reader = _Reader(count: 5);
@@ -922,6 +1252,7 @@ void main() {
               fitWidth: fitWidth,
               active: true,
               onPageChanged: (value) => page = value,
+              onZoomChanged: (_) {},
             ),
           ),
         ),

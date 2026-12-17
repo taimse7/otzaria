@@ -364,10 +364,9 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
     matrix.setEntry(0, 3, 0);
     matrix.setEntry(1, 3, 0);
     _transform.value = matrix;
-    setState(() {
-      widget.tab.layoutMode = mode;
-      widget.tab.scrollAnchor = null;
-    });
+    // Keep the continuous anchor when temporarily switching to a spread.
+    // Explicit page navigation already clears it in both modes.
+    setState(() => widget.tab.layoutMode = mode);
     _requestSpread();
   }
 
@@ -532,6 +531,9 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   void _setZoom(double value) {
     if (!mounted || !_active || !_ready || !value.isFinite) return;
     final next = value.clamp(1.0, 4.0);
+    if (next == _zoom) {
+      return;
+    }
     final matrix = _transform.value.clone();
     final ratio = next / _zoom;
     matrix.setEntry(0, 0, next);
@@ -580,7 +582,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   }
 
   void _revealZoom() {
-    if (!mounted) return;
+    if (!mounted || !_active || !_ready) return;
     _lastReportedZoom = _zoom;
     widget.tab.zoom = _zoom;
     _zoomTimer?.cancel();
@@ -899,6 +901,8 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
                             _pixelRatio = MediaQuery.devicePixelRatioOf(context);
                             if (!widget.tab.layoutMode.isBookView) {
                               return ExternalContinuousView(
+                                key: ObjectKey(_window!),
+                                onZoomChanged: _setZoom,
                                 sizes: _sizes!,
                                 window: _window!,
                                 page: widget.tab.pageNumber,
@@ -940,9 +944,20 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
                               constrained: false,
                               minScale: 1,
                               maxScale: 4,
+                              trackpadScrollCausesScale: false,
+                              panEnabled: _active,
+                              scaleEnabled: _active,
                               onInteractionUpdate: (_) {
                                 if ((_zoom - _lastReportedZoom).abs() > 0.001) {
                                   _revealZoom();
+                                }
+                              },
+                              onInteractionEnd: (_) {
+                                if (_active && _ready) {
+                                  // Persist the exact final scale even when the
+                                  // last difference was below the zoom-bar slop.
+                                  _lastReportedZoom = _zoom;
+                                  widget.tab.zoom = _zoom;
                                 }
                               },
                               child: SizedBox.fromSize(

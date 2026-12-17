@@ -34,6 +34,13 @@ extension ExternalReaderLayoutModeX on ExternalReaderLayoutMode {
       : math.max(page - 1, 1);
 }
 
+/// A point in original page coordinates, independent of viewport scale.
+/// Horizontal fractions outside the page describe the adjacent canvas margin.
+typedef ExternalContinuousFocalAnchor = ({
+  ({int page, double fraction}) vertical,
+  double horizontalFraction,
+});
+
 /// A continuous view is indexed using page metrics, not rendered images.
 /// Prefix offsets are computed once per viewport/zoom change. The viewport
 /// locates visible pages by binary search instead of scanning all pages.
@@ -126,6 +133,23 @@ class ExternalContinuousLayout {
       return rect.bottom + (fraction - 1) * (end - rect.bottom);
     }
     return rect.top + fraction * rect.height;
+  }
+
+  ExternalContinuousFocalAnchor focalAnchorAt(Offset contentPoint) {
+    final vertical = anchorAt(contentPoint.dy);
+    final rect = pageRect(vertical.page - 1);
+    return (
+      vertical: vertical,
+      horizontalFraction: (contentPoint.dx - rect.left) / rect.width,
+    );
+  }
+
+  Offset pointForFocalAnchor(ExternalContinuousFocalAnchor anchor) {
+    final rect = pageRect(anchor.vertical.page.clamp(1, count) - 1);
+    return Offset(
+      rect.left + rect.width * anchor.horizontalFraction,
+      offsetForAnchor(anchor.vertical),
+    );
   }
 
   double get totalExtent => _offsets.last;

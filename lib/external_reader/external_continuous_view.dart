@@ -9,6 +9,7 @@ import 'package:otzaria/external_reader/external_reader_layout.dart';
 import 'package:otzaria/external_reader/external_raster_window.dart';
 import 'package:otzaria/widgets/feedback/loading_indicator.dart';
 import 'package:otzaria/widgets/controls/action_buttons.dart';
+import 'package:otzaria/widgets/misc/touch_pinch_scale_recognizer.dart';
 
 /// A raster is owned by the window; RawImage holds its own rendering handle.
 class ExternalRasterPage extends StatelessWidget {
@@ -52,6 +53,7 @@ class ExternalContinuousView extends StatefulWidget {
     required this.zoom,
     required this.fitWidth,
     required this.onPageChanged,
+    required this.onZoomChanged,
     required this.active,
     this.handMode = false,
     this.initialAnchor,
@@ -64,6 +66,7 @@ class ExternalContinuousView extends StatefulWidget {
   final double zoom;
   final bool fitWidth;
   final ValueChanged<int> onPageChanged;
+  final ValueChanged<double> onZoomChanged;
   final bool active;
   final bool handMode;
   final ({int page, double fraction})? initialAnchor;
@@ -72,6 +75,12 @@ class ExternalContinuousView extends StatefulWidget {
   @override
   State<ExternalContinuousView> createState() => _ExternalContinuousViewState();
 }
+
+typedef _TrackpadZoom = ({
+  double baseZoom,
+  Offset focalPoint,
+  ExternalContinuousFocalAnchor anchor,
+});
 
 class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   final _vertical = ScrollController(keepScrollOffset: false);
@@ -82,6 +91,9 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   int? _jumpTo;
   ({int page, double fraction})? _anchor;
   double? _horizontalFraction;
+  Offset? _trackpadFocalPoint;
+  _TrackpadZoom? _pinch;
+  ({_TrackpadZoom gesture, double zoom})? _pendingPinch;
   double _pixelRatio = 1.0;
   int? _lastReadingPage;
   bool _forward = true;
@@ -98,17 +110,30 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
   void didUpdateWidget(covariant ExternalContinuousView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final layout = _layout;
+    final pending = _pendingPinch;
+    if (!widget.active ||
+        widget.window != oldWidget.window ||
+        widget.fitWidth != oldWidget.fitWidth ||
+        (widget.zoom != oldWidget.zoom &&
+            (pending == null || (pending.zoom - widget.zoom).abs() > 0.000001))) {
+      _cancelPinch();
+    }
     if (widget.page != oldWidget.page &&
         (layout == null ||
             !_vertical.hasClients ||
             layout.readingPageAt(_vertical.offset) != widget.page)) {
       _jumpTo = widget.page;
       _anchor = null;
+      _cancelPinch();
     }
     if (widget.sizes != oldWidget.sizes) {
       // Geometry refinements for the same document preserve the viewport
       // anchor. An explicit navigation request still takes precedence.
       if (widget.sizes.length == oldWidget.sizes.length) {
+        final pinch = _pinch;
+        if (pinch != null && _jumpTo == null) {
+          _pendingPinch ??= (gesture: pinch, zoom: widget.zoom);
+        }
         if (_jumpTo == null && _anchor == null && layout != null &&
             _vertical.hasClients && _vertical.position.hasContentDimensions) {
           _anchor = layout.anchorAt(_vertical.offset);
@@ -116,10 +141,74 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       } else {
         _anchor = null;
         _jumpTo = widget.page;
+        _cancelPinch();
       }
       _layout = null;
     }
     _scheduleSync();
+  }
+
+  void _startPinch() {
+    final focal = _trackpadFocalPoint;
+    final layout = _layout;
+    if (!widget.active ||
+        _jumpTo != null ||
+        focal == null ||
+        !focal.dx.isFinite ||
+        !focal.dy.isFinite ||
+        layout == null ||
+        !_vertical.hasClients ||
+        !_horizontal.hasClients ||
+        !_vertical.position.hasContentDimensions ||
+        !_horizontal.position.hasContentDimensions) {
+      return;
+    }
+    final position = _horizontal.position;
+    // A reversed (RTL) scroll position is measured from the right edge.
+    final left = position.axisDirection == AxisDirection.left
+        ? position.maxScrollExtent - position.pixels
+        : position.pixels;
+    _pinch = (
+      baseZoom: layout.zoom,
+      focalPoint: focal,
+      anchor: layout.focalAnchorAt(Offset(left, _vertical.offset) + focal),
+    );
+  }
+
+  void _updatePinch(double scale) {
+    final pinch = _pinch;
+    if (pinch == null || !widget.active || !scale.isFinite || scale <= 0) {
+      return;
+    }
+    // Flutter reports a factor relative to gesture start, not the last update.
+    final zoom = (pinch.baseZoom * scale).clamp(1.0, 4.0);
+    _pendingPinch = (gesture: pinch, zoom: zoom);
+    widget.onZoomChanged(zoom);
+    _scheduleSync();
+  }
+
+  void _endPinch() {
+    _pinch = null;
+    _trackpadFocalPoint = null;
+    // Keep the last pending anchor: End can arrive before the next frame.
+  }
+
+  void _cancelPinch() {
+    _endPinch();
+    _pendingPinch = null;
+  }
+
+  double? _targetOffset(ExternalContinuousLayout layout) {
+    final target = _jumpTo;
+    if (target != null) {
+      return layout.offsetFor(target);
+    }
+    final pinch = _pendingPinch?.gesture;
+    if (pinch != null) {
+      return layout.pointForFocalAnchor(pinch.anchor).dy - pinch.focalPoint.dy;
+    }
+    final anchor = _anchor;
+    return anchor == null ? null : layout.offsetForAnchor(anchor);
   }
 
   void _scheduleSync() {
@@ -130,25 +219,44 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       if (!mounted || !_vertical.hasClients || !widget.active) return;
       final layout = _layout;
       if (layout == null) return;
-      final target = _jumpTo;
-      final anchor = _anchor;
+      final offsetTarget = _targetOffset(layout);
+      final pinch = _jumpTo == null ? _pendingPinch?.gesture : null;
+      final horizontalFraction = _horizontalFraction;
       _jumpTo = null;
       _anchor = null;
-      if (target != null || anchor != null) {
-        final position = _vertical.position;
-        final offset = target != null
-            ? layout.offsetFor(target)
-            : layout.offsetForAnchor(anchor!);
-        _vertical.jumpTo(
-          offset.clamp(position.minScrollExtent, position.maxScrollExtent),
-        );
-      }
-      final horizontalFraction = _horizontalFraction;
+      _pendingPinch = null;
       _horizontalFraction = null;
-      if (horizontalFraction != null && _horizontal.hasClients) {
-        _horizontal.jumpTo(
-          _horizontal.position.maxScrollExtent * horizontalFraction,
+      if (offsetTarget != null) {
+        final position = _vertical.position;
+        final offset = offsetTarget.clamp(
+          position.minScrollExtent, position.maxScrollExtent,
         );
+        if (offset != position.pixels) {
+          _vertical.jumpTo(offset);
+        }
+      }
+      if (_horizontal.hasClients) {
+        final position = _horizontal.position;
+        final double? horizontalTarget;
+        if (pinch != null) {
+          final left = layout.pointForFocalAnchor(pinch.anchor).dx -
+              pinch.focalPoint.dx;
+          horizontalTarget = position.axisDirection == AxisDirection.left
+              ? position.maxScrollExtent - left
+              : left;
+        } else {
+          horizontalTarget = horizontalFraction == null
+              ? null
+              : position.maxScrollExtent * horizontalFraction;
+        }
+        if (horizontalTarget != null) {
+          final offset = horizontalTarget.clamp(
+            position.minScrollExtent, position.maxScrollExtent,
+          );
+          if (offset != position.pixels) {
+            _horizontal.jumpTo(offset);
+          }
+        }
       }
       final offset = _vertical.offset.clamp(0.0, layout.totalExtent);
       final page = layout.readingPageAt(offset);
@@ -204,6 +312,9 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
           previous.zoom != widget.zoom ||
           previous.fitWidth != widget.fitWidth ||
           previous.count != widget.sizes.length) {
+        if (previous != null && previous.viewport != size) {
+          _cancelPinch();
+        }
         final max = _horizontal.hasClients &&
                 _horizontal.position.hasContentDimensions
             ? _horizontal.position.maxScrollExtent
@@ -224,17 +335,21 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
           zoom: widget.zoom,
           fitWidth: widget.fitWidth,
         );
-        if (_anchor == null) _jumpTo ??= widget.page;
-        final targetOffset = _jumpTo != null
-            ? _layout!.offsetFor(_jumpTo!)
-            : _layout!.offsetForAnchor(_anchor!);
-        _visiblePages = _layout!.visiblePages(targetOffset);
+        if (_anchor == null && _pendingPinch == null) {
+          _jumpTo ??= widget.page;
+        }
+        final layout = _layout!;
+        final targetOffset = _targetOffset(layout)!;
+        _visiblePages = layout.visiblePages(targetOffset.clamp(
+          0.0,
+          math.max(0.0, layout.totalExtent + layout.tailPadding - size.height),
+        ));
         _scheduleSync();
       }
       final layout = _layout!;
       // A single scroll extent with only the current visible page widgets.
       // No widget, render object or raster is created for the rest of the book.
-      return ScrollConfiguration(
+      final scrollable = ScrollConfiguration(
         behavior: ScrollConfiguration.of(context).copyWith(
           scrollbars: false,
           dragDevices: {
@@ -280,6 +395,18 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
               ),
             ),
           ),
+        ),
+      );
+      return Listener(
+        onPointerPanZoomStart: (event) {
+          _pinch = null;
+          _trackpadFocalPoint = event.localPosition;
+        },
+        child: TrackpadPinchListener(
+          onStart: _startPinch,
+          onUpdate: _updatePinch,
+          onEnd: _endPinch,
+          child: scrollable,
         ),
       );
     },
