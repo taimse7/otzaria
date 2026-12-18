@@ -19,6 +19,7 @@ import 'package:otzaria/library/bloc/library_bloc.dart';
 import 'package:otzaria/library/models/library.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/history/utils/history_open_event.dart';
+import 'package:otzaria/history/view/external_history_actions_button.dart';
 import 'package:otzaria/bookmarks/utils/bookmark_location.dart';
 import 'package:otzaria/bookmarks/utils/bookmark_search_aliases.dart';
 import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
@@ -420,6 +421,12 @@ class _HistoryViewState extends State<HistoryView> {
                 emptyText: 'אין היסטוריה',
                 notFoundText: 'לא נמצאו תוצאות',
                 clearAllText: 'מחק את כל ההיסטוריה',
+                itemActionBuilder: (item) {
+                  final bookmark = item as Bookmark;
+                  return bookmark.externalReader == null || bookmark.isSearch
+                      ? null
+                      : ExternalHistoryActionsButton(bookmark: bookmark);
+                },
                 leadingIconBuilder: (item) =>
                     _getLeadingIcon(item.book, item.isSearch,
                         external: (item as Bookmark).externalReader != null),

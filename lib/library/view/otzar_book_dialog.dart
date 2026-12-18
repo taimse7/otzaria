@@ -13,6 +13,8 @@ import '../../core/ui_snack.dart';
 import '../bloc/library_bloc.dart';
 import '../bloc/library_event.dart';
 
+import 'package:otzaria/bookmarks/models/bookmark.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
 import 'package:otzaria/core/error_log_file.dart';
 import 'package:otzaria/core/windowing/app_window_keys.dart';
 import 'package:otzaria/core/messages/library_messages.dart';
@@ -40,9 +42,15 @@ import 'package:otzaria/widgets/widgets_exports.dart';
 class OtzarBookDialog extends StatefulWidget {
   final ExternalLibraryBook book;
 
+  /// Optional explicit reading location from a history entry.
+  final Bookmark? historyEntry;
+  final VoidCallback? onNativeOpened;
+
   const OtzarBookDialog({
     super.key,
     required this.book,
+    this.historyEntry,
+    this.onNativeOpened,
     this.localAvailabilityForTesting,
     this.readerRegistryForTesting,
     this.openNativeTabForTesting,
@@ -141,7 +149,7 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
             tabsBloc: context.read<TabsBloc>(),
             historyBloc: context.read<HistoryBloc>(),
             navigationBloc: context.read<NavigationBloc>(),
-            fromLibrary: true,
+            fromLibrary: widget.historyEntry == null,
           )
         : null;
     setState(() => _openingNative = true);
@@ -154,13 +162,27 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
       }
     });
     if (!available || ModalRoute.of(context)?.isCurrent != true) return;
-    final tab = ExternalReaderTab(readerId: readerId, request: request);
+    final saved = widget.historyEntry;
+    final external = saved?.externalReader;
+    final resume = external != null &&
+        external.readingBookKey == externalReaderBookKey(readerId, request) &&
+        external.request.catalogId == request.catalogId;
+    final tab = saved != null && resume
+        ? tabFromBookmark(saved) as ExternalReaderTab
+        : ExternalReaderTab(readerId: readerId, request: request);
+    tab.title = request.title;
+    final onNativeOpened = widget.onNativeOpened;
     Navigator.of(context).pop();
     if (openForTesting != null) {
       openForTesting(tab);
     } else {
-      coordinator!.openTab(tab, matchBookOnly: true);
+      coordinator!.openTab(
+        tab,
+        matchBookOnly: true,
+        navigateToPositionIfReused: resume,
+      );
     }
+    onNativeOpened?.call();
   }
 
   @override

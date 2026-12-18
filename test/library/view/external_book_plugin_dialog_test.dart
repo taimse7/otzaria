@@ -10,6 +10,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/core/windowing/app_window_keys.dart';
+import 'package:otzaria/bookmarks/models/bookmark.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/history/view/external_history_actions_button.dart';
+import 'package:otzaria/history/bloc/history_bloc.dart';
+import 'package:otzaria/history/bloc/history_event.dart';
+import 'package:otzaria/history/bloc/history_state.dart';
+import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
+import 'package:otzaria/navigation/bloc/navigation_event.dart';
+import 'package:otzaria/navigation/bloc/navigation_state.dart';
+import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
+import 'package:otzaria/tabs/bloc/tabs_event.dart';
+import 'package:otzaria/tabs/bloc/tabs_state.dart';
 import 'package:otzaria/library/view/otzar_book_dialog.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
@@ -31,6 +43,25 @@ import '../../test_helpers/memory_cache_provider.dart';
 class _MockSettingsBloc extends MockBloc<SettingsEvent, SettingsState>
     implements SettingsBloc {}
 
+class _MockHistoryBloc extends MockBloc<HistoryEvent, HistoryState>
+    implements HistoryBloc {}
+
+class _RecordingTabsBloc extends MockBloc<TabsEvent, TabsState>
+    implements TabsBloc {
+  final events = <TabsEvent>[];
+
+  @override
+  void add(TabsEvent event) => events.add(event);
+}
+
+class _RecordingNavigationBloc extends MockBloc<NavigationEvent, NavigationState>
+    implements NavigationBloc {
+  final events = <NavigationEvent>[];
+
+  @override
+  void add(NavigationEvent event) => events.add(event);
+}
+
 class _LocalReader implements ExternalLocalPageReader {
   _LocalReader(this.probe);
 
@@ -42,6 +73,58 @@ class _LocalReader implements ExternalLocalPageReader {
   @override
   Future<ExternalPageDocument> open(ExternalReaderRequest request) =>
       throw StateError('Dialog must not open the document');
+}
+
+Bookmark _historyBook(ExternalLibraryBook book, {String readerId = 'local'}) {
+  final tab = ExternalReaderTab(
+    readerId: readerId,
+    request: ExternalReaderRequest.fromBook(book),
+    pageNumber: 23,
+    zoom: 2.25,
+    scrollAnchor: (page: 23, fraction: .4),
+    continuousHorizontalFraction: .25,
+  )..historySlot = 'saved-slot';
+  final bookmark = externalBookmarkFromTab(tab);
+  tab.dispose();
+  return bookmark;
+}
+
+Future<void> _mountHistoryDialog(
+  WidgetTester tester, {
+  required Bookmark bookmark,
+  required ExternalHistoryBookLookup lookup,
+}) async {
+  final settings = _MockSettingsBloc();
+  whenListen(
+    settings,
+    const Stream<SettingsState>.empty(),
+    initialState: SettingsState.initial(),
+  );
+  addTearDown(() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settings.close();
+  });
+  await tester.pumpWidget(
+    BlocProvider<SettingsBloc>.value(
+      value: settings,
+      child: MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: InkWell(
+              onTap: () => fail('Book actions must not open the history row'),
+              child: ExternalHistoryActionsButton(
+                bookmark: bookmark,
+                lookupForTesting: lookup,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.byTooltip('פעולות ספר'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 void main() {
@@ -279,6 +362,281 @@ void main() {
     expect(opened.single.request.bookUid, 'ext:oh:123');
     expect(opened.single.pageNumber, 1);
     expect(find.byType(OtzarBookDialog), findsNothing);
+  });
+
+  for (final sameReader in [true, false]) {
+    testWidgets(
+      'history native action restores only matching reader (same=$sameReader)',
+      (tester) async {
+        final settings = _MockSettingsBloc();
+        whenListen(
+          settings,
+          const Stream<SettingsState>.empty(),
+          initialState: SettingsState.initial(),
+        );
+        final local = ExternalPageReaderRegistry();
+        final reader = _LocalReader((_) async => true);
+        local.register(readerId: 'local', provider: 'otzar', reader: reader);
+        final opened = <ExternalReaderTab>[];
+        var callbacks = 0;
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          for (final tab in opened) {
+            tab.dispose();
+          }
+          local.dispose();
+          await settings.close();
+        });
+        final book = ExternalLibraryBook(
+          id: 123,
+          title: 'Example',
+          link: 'https://tablet.otzar.org/book/book.php?book=123',
+          externalLibraryId: 'oh:123',
+        );
+        final saved = _historyBook(
+          book,
+          readerId: sameReader ? 'local' : 'other-reader',
+        );
+        await tester.pumpWidget(
+          BlocProvider<SettingsBloc>.value(
+            value: settings,
+            child: MaterialApp(
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: TextButton(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => OtzarBookDialog(
+                        book: book,
+                        historyEntry: saved,
+                        onNativeOpened: () => callbacks++,
+                        localAvailabilityForTesting: Future.value((false, false)),
+                        readerRegistryForTesting: local,
+                        openNativeTabForTesting: opened.add,
+                      ),
+                    ),
+                    child: const Text('Open dialog'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open dialog'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('פתח באוצריא מקומית'));
+        await tester.pumpAndSettle();
+        final tab = opened.single;
+        expect(tab.pageNumber, sameReader ? 23 : 1);
+        expect(tab.zoom, sameReader ? 2.25 : 1);
+        expect(tab.continuousHorizontalFraction, sameReader ? .25 : .5);
+        expect(tab.historySlot, sameReader ? 'saved-slot' : null);
+        expect(tab.readerId, 'local');
+        expect(callbacks, 1);
+        expect(find.byType(OtzarBookDialog), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('history lookup happens once and reuses the canonical book dialog', (
+    tester,
+  ) async {
+    final book = ExternalLibraryBook(
+      id: 42,
+      title: 'Catalog book',
+      link: 'https://hebrewbooks.org/42',
+      externalLibraryId: 'hb:42',
+    );
+    final saved = _historyBook(book);
+    final pending = Completer<ExternalLibraryBook?>();
+    var lookups = 0;
+    await _mountHistoryDialog(
+      tester,
+      bookmark: saved,
+      lookup: (request) {
+        lookups++;
+        expect(request.provider, 'hebrewbooks');
+        expect(request.catalogId, '42');
+        expect(request.bookUid, 'ext:hb:42');
+        return pending.future;
+      },
+    );
+    expect(find.text('טוען פרטי ספר'), findsOneWidget);
+    expect(find.byType(OtzarBookDialog), findsNothing);
+    pending.complete(book);
+    await tester.pumpAndSettle();
+    final dialog = tester.widget<OtzarBookDialog>(find.byType(OtzarBookDialog));
+    expect(dialog.book, same(book));
+    expect(dialog.historyEntry, same(saved));
+    expect(find.text('פתח באתר'), findsOneWidget);
+    expect(find.text('הורדת הקובץ'), findsOneWidget);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 760);
+    addTearDown(tester.view.reset);
+    await tester.pumpAndSettle();
+    expect(find.text('פתח באתר').hitTestable(), findsOneWidget);
+    expect(find.text('הורדת הקובץ').hitTestable(), findsOneWidget);
+    expect(lookups, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final failure in ['missing', 'wrong-provider', 'wrong-id', 'error']) {
+    testWidgets(
+      'history refuses unresolved catalog actions ($failure)',
+      (tester) async {
+        final book = ExternalLibraryBook(
+          id: 42,
+          title: 'Catalog book',
+          link: 'https://hebrewbooks.org/42',
+          externalLibraryId: 'hb:42',
+        );
+        await _mountHistoryDialog(
+          tester,
+          bookmark: _historyBook(book),
+          lookup: (_) async => switch (failure) {
+            'missing' => null,
+            'wrong-provider' => ExternalLibraryBook(
+              id: 42,
+              title: book.title,
+              link: 'https://tablet.otzar.org/book/book.php?book=42',
+              externalLibraryId: 'oh:42',
+            ),
+            'wrong-id' => ExternalLibraryBook(
+              id: 43,
+              title: book.title,
+              link: 'https://hebrewbooks.org/43',
+              externalLibraryId: 'hb:43',
+            ),
+            _ => throw StateError('private diagnostic path'),
+          },
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(OtzarBookDialog), findsNothing);
+        expect(find.text('לא ניתן לטעון את פרטי הספר מהקטלוג'), findsOneWidget);
+        expect(find.text('פתח באתר'), findsNothing);
+        expect(find.textContaining('private diagnostic'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('native history action closes both dialogs and navigates once', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 760);
+    addTearDown(tester.view.reset);
+    final book = ExternalLibraryBook(
+      id: 42,
+      title: 'Catalog book',
+      link: 'https://hebrewbooks.org/42',
+      externalLibraryId: 'hb:42',
+    );
+    final reader = _LocalReader((_) async => true);
+    final local = ExternalPageReaderRegistry.instance;
+    const readerId = 'test.history.native';
+    local.register(readerId: readerId, provider: 'hebrewbooks', reader: reader);
+    final saved = _historyBook(book, readerId: readerId);
+    final settings = _MockSettingsBloc();
+    final history = _MockHistoryBloc();
+    final tabs = _RecordingTabsBloc();
+    final navigation = _RecordingNavigationBloc();
+    whenListen(settings, const Stream<SettingsState>.empty(),
+        initialState: SettingsState.initial());
+    whenListen(history, const Stream<HistoryState>.empty(),
+        initialState: HistoryLoaded([]));
+    whenListen(tabs, const Stream<TabsState>.empty(),
+        initialState: TabsState.initial());
+    whenListen(navigation, const Stream<NavigationState>.empty(),
+        initialState: const NavigationState(currentScreen: Screen.reading));
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      local.unregister(readerId: readerId, provider: 'hebrewbooks', reader: reader);
+      for (final event in tabs.events.whereType<OpenOrFocusTab>()) {
+        event.tab.dispose();
+      }
+      await settings.close();
+      await history.close();
+      await tabs.close();
+      await navigation.close();
+    });
+    await tester.pumpWidget(
+      MultiBlocProvider(
+        providers: [
+          BlocProvider<SettingsBloc>.value(value: settings),
+          BlocProvider<HistoryBloc>.value(value: history),
+          BlocProvider<TabsBloc>.value(value: tabs),
+          BlocProvider<NavigationBloc>.value(value: navigation),
+        ],
+        child: MaterialApp(
+          builder: (context, child) =>
+              Directionality(textDirection: TextDirection.rtl, child: child!),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => AlertDialog(
+                    title: const Text('History parent'),
+                    content: ExternalHistoryActionsButton(
+                      bookmark: saved,
+                      lookupForTesting: (_) async => book,
+                    ),
+                  ),
+                ),
+                child: const Text('Open history'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open history'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('פעולות ספר'));
+    await tester.pumpAndSettle();
+    final nativeAction = find.text('פתח באוצריא מקומית');
+    expect(nativeAction, findsOneWidget);
+    final y = tester.getCenter(nativeAction).dy;
+    for (final label in ['סגור', 'פתח באתר', 'הורדת הקובץ']) {
+      expect(tester.getCenter(find.text(label)).dy, closeTo(y, 1));
+    }
+    expect(tabs.events, isEmpty);
+    await tester.tap(nativeAction);
+    await tester.pumpAndSettle();
+    expect(find.text('History parent'), findsNothing);
+    expect(find.byType(ExternalHistoryBookDialog), findsNothing);
+    final event = tabs.events.single as OpenOrFocusTab;
+    expect(event.matchBookOnly, isTrue);
+    expect(event.navigateToPositionIfReused, isTrue);
+    expect((event.tab as ExternalReaderTab).pageNumber, 23);
+    expect(navigation.events.single, isA<NavigateToScreen>());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('closing history actions during lookup ignores late results', (
+    tester,
+  ) async {
+    final book = ExternalLibraryBook(
+      id: 42,
+      title: 'Catalog book',
+      link: 'https://hebrewbooks.org/42',
+      externalLibraryId: 'hb:42',
+    );
+    final pending = Completer<ExternalLibraryBook?>();
+    await _mountHistoryDialog(
+      tester,
+      bookmark: _historyBook(book),
+      lookup: (_) => pending.future,
+    );
+    await tester.tap(find.text('סגור'));
+    await tester.pumpAndSettle();
+    pending.complete(book);
+    await tester.pumpAndSettle();
+    expect(find.byType(OtzarBookDialog), findsNothing);
+    expect(find.byType(ExternalHistoryBookDialog), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('external action is opt-in and opens the owning plugin', (

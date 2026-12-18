@@ -92,6 +92,10 @@ jobs:
           lib/history/bloc/history_bloc.dart
           lib/history/view/history_screen.dart
           lib/history/utils/history_open_event.dart
+          lib/history/view/external_history_actions_button.dart
+          lib/external_catalog/repository/external_catalog_repository.dart
+          lib/widgets/lists/items_list_view.dart
+          test/external_catalog/external_catalog_repository_test.dart
           test/history/view/history_location_display_test.dart
           test/tabs/recent_books_empty_state_test.dart
           lib/tabs/view/recent_books_empty_state.dart
@@ -136,6 +140,7 @@ jobs:
           test/tabs/reading_screen_regression_test.dart
           test/history/view/history_location_display_test.dart
           test/tabs/recent_books_empty_state_test.dart
+          test/external_catalog/external_catalog_repository_test.dart
           test/pdf_book/pdf_page_number_display_test.dart
           test/pdf_book/pdf_spread_layout_test.dart
           test/pdf_book/book_view_layout_strategy_test.dart

@@ -912,6 +912,101 @@ void main() {
       expect(hebrewBook.externalLibraryId, 'hb:77');
     });
 
+    test(
+      'single external catalog lookup isolates providers and identities',
+      () async {
+        final db = sqlite3.open(repository.databasePath);
+        try {
+          db.execute('CREATE TABLE otzar_hahochma (book_id INTEGER PRIMARY KEY, title TEXT, volume TEXT)');
+          db.execute('CREATE TABLE hebrew_books (id_book INTEGER PRIMARY KEY, title TEXT)');
+          db.execute("INSERT INTO otzar_hahochma VALUES (42, 'ספר א', 'כרך ג'), (43, 'ספר ב', NULL)");
+          db.execute("INSERT INTO hebrew_books VALUES (42, 'ספר אחר'), (43, 'ספר נוסף')");
+        } finally {
+          db.close();
+        }
+        final otzar = await repository.getExternalBookById(
+          provider: 'otzar',
+          id: 42,
+        );
+        final hebrew = await repository.getExternalBookById(
+          provider: 'hebrewbooks',
+          id: 42,
+        );
+        expect(otzar?.title, 'ספר א – כרך ג');
+        expect(otzar?.link, 'https://tablet.otzar.org/book/book.php?book=42');
+        expect(otzar?.externalLibraryId, 'oh:42');
+        expect(hebrew?.title, 'ספר אחר');
+        expect(hebrew?.link, 'https://hebrewbooks.org/42');
+        expect(hebrew?.externalLibraryId, 'hb:42');
+        expect(
+          await repository.getExternalBookById(provider: 'otzar', id: 99),
+          isNull,
+        );
+        expect(
+          await repository.getExternalBookById(provider: 'unknown', id: 42),
+          isNull,
+        );
+        expect(
+          await repository.getExternalBookById(provider: 'otzar', id: -1),
+          isNull,
+        );
+        _expectExclusiveCatalogAccess(repository.databasePath);
+      },
+    );
+
+    test(
+      'single external lookup returns no action target for absent or ambiguous catalog',
+      () async {
+        expect(
+          await repository.getExternalBookById(provider: 'otzar', id: 42),
+          isNull,
+        );
+        final db = sqlite3.open(repository.databasePath);
+        try {
+          db.execute('CREATE TABLE otzar_hahochma (book_id INTEGER, title TEXT)');
+          db.execute("INSERT INTO otzar_hahochma VALUES (42, 'ספר א'), (42, 'ספר ב')");
+        } finally {
+          db.close();
+        }
+        expect(
+          await repository.getExternalBookById(provider: 'otzar', id: 42),
+          isNull,
+        );
+        expect(
+          await repository.getExternalBookById(provider: 'hebrewbooks', id: 42),
+          isNull,
+        );
+        _expectExclusiveCatalogAccess(repository.databasePath);
+      },
+    );
+
+    test(
+      'single external lookup during catalog replacement waits for committed data',
+      () async {
+        await _createCatalogDatabase(repository.databasePath, version: 3);
+        final old = sqlite3.open(repository.databasePath);
+        old.execute("INSERT INTO otzar_hahochma VALUES (42, 'ישן')");
+        old.close();
+        final remotePath = path.join(tempDir.path, 'replacement.db');
+        await _createCatalogDatabase(remotePath, version: 4);
+        final fresh = sqlite3.open(remotePath);
+        fresh.execute("INSERT INTO otzar_hahochma VALUES (42, 'חדש')");
+        fresh.close();
+        Future<ExternalLibraryBook?>? pending;
+        final updater = ExternalCatalogRepository(
+          httpClient: _catalogClient(await File(remotePath).readAsBytes()),
+          beforeFileRename: (_, _) {
+            // This callback runs while the catalog mutation owns the path.
+            pending ??= repository.getExternalBookById(provider: 'otzar', id: 42);
+          },
+        );
+        expect(await updater.updateDatabaseIfNeeded(), isTrue);
+        expect(pending, isNotNull);
+        expect((await pending!)?.title, 'חדש');
+        _expectExclusiveCatalogAccess(repository.databasePath);
+      },
+    );
+
     test('getHebrewBooksByIds מחזיר רק את המזהים המבוקשים', () async {
       final db = sqlite3.open(repository.databasePath);
       db.execute('''

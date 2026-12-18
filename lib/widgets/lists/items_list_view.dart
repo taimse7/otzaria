@@ -52,6 +52,9 @@ class ItemsListView extends StatefulWidget {
   final IconData searchIcon;
 
   final Widget? Function(dynamic item)? leadingIconBuilder;
+
+  /// Optional row action, before the existing delete button.
+  final Widget? Function(dynamic item)? itemActionBuilder;
   final String? Function(dynamic item)? subtitleBuilder;
   final String? Function(dynamic item)? subtitleTooltipBuilder;
   final String Function(dynamic item)? searchKeyBuilder;
@@ -107,6 +110,7 @@ class ItemsListView extends StatefulWidget {
     required this.clearAllText,
     this.searchIcon = OtzariaIcons.search_24_regular,
     this.leadingIconBuilder,
+    this.itemActionBuilder,
     this.subtitleBuilder,
     this.subtitleTooltipBuilder,
     this.searchKeyBuilder,
@@ -254,6 +258,8 @@ class _ItemsListViewState extends State<ItemsListView> {
                 ],
               ),
             ),
+            if (widget.itemActionBuilder?.call(item) case final action?)
+              action,
             AppIconButton(
               icon: const Icon(FluentIcons.delete_24_regular),
               tooltip: context.settingsText('מחק'),

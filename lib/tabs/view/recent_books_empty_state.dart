@@ -6,6 +6,7 @@ import 'package:otzaria/history/utils/history_open_event.dart';
 import 'package:otzaria/history/bloc/history_bloc.dart';
 import 'package:otzaria/history/bloc/history_state.dart';
 import 'package:otzaria/history/view/history_screen.dart';
+import 'package:otzaria/history/view/external_history_actions_button.dart';
 import 'package:otzaria/models/books.dart';
 import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
 import 'package:otzaria/navigation/bloc/navigation_event.dart';
@@ -112,6 +113,8 @@ class RecentBooksEmptyState extends StatelessWidget {
                                   style: Theme.of(context).textTheme.bodyMedium,
                                 ),
                               ),
+                              if (bookmark.externalReader != null)
+                                ExternalHistoryActionsButton(bookmark: bookmark),
                             ],
                           ),
                         ),

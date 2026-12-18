@@ -131,6 +131,7 @@ void main() {
         ),
       ),
     );
+    expect(find.byTooltip('פעולות ספר'), findsNothing);
     await tester.tap(find.text('ברכות'));
     expect(tabs.sent, hasLength(1));
     final event = tabs.sent.single as OpenOrFocusTab;
@@ -179,6 +180,7 @@ void main() {
         ),
       ),
     );
+    expect(find.byTooltip('פעולות ספר'), findsOneWidget);
     await tester.tap(find.text('ספר חיצוני'));
     final event = tabs.sent.single as OpenOrFocusTab;
     final tab = event.tab as ExternalReaderTab;

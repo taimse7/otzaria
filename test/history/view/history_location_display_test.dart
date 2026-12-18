@@ -242,6 +242,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text(_location), findsOneWidget);
+    expect(find.byTooltip('פעולות ספר'), findsNothing);
     await tester.tap(find.text(_title));
     await tester.pump();
     final event = tabs.events.single as OpenOrFocusTab;
@@ -289,6 +290,7 @@ void main() {
       history: [saved],
       resolver: resolver,
     );
+    expect(find.byTooltip('פעולות ספר'), findsOneWidget);
     await tester.tap(find.text('ספר חיצוני'));
     await tester.pump();
     final event = tabs.events.single as OpenOrFocusTab;

@@ -83,6 +83,49 @@ class ExternalCatalogRepository {
     return _loadBooks(tableName: 'otzar_hahochma', mapper: _mapOtzarBook);
   }
 
+  /// Resolve a single catalog entry on demand, independently of the open
+  /// reading tab. The two providers may have the same numeric ID.
+  Future<ExternalLibraryBook?> getExternalBookById({
+    required String provider,
+    required int id,
+  }) {
+    if (id <= 0 || (provider != 'otzar' && provider != 'hebrewbooks')) {
+      return Future.value(null);
+    }
+    return _runMappingQuery<ExternalLibraryBook?>(
+      (dbPath) => _queryExternalBook(dbPath, provider, id),
+      null,
+    );
+  }
+
+  static ExternalLibraryBook? _queryExternalBook(
+    String dbPath,
+    String provider,
+    int id,
+  ) {
+    final isOtzar = provider == 'otzar';
+    sqlite3.Database? db;
+    try {
+      db = sqlite3.sqlite3.open(dbPath, mode: sqlite3.OpenMode.readOnly);
+      // A malformed catalog must not return an unbounded group of duplicate
+      // IDs. Two rows are enough to reject an ambiguous target.
+      final rows = db.select(
+        isOtzar
+            ? 'SELECT * FROM otzar_hahochma WHERE book_id = ? LIMIT 2'
+            : 'SELECT * FROM hebrew_books WHERE id_book = ? LIMIT 2',
+        [id],
+      );
+      if (rows.length != 1) return null;
+      final row = rows.single as Map<String, Object?>;
+      return isOtzar ? _mapOtzarBook(row) : _mapHebrewBook(row);
+    } catch (error, stackTrace) {
+      debugPrint('External catalog lookup failed: $error\n$stackTrace');
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
   /// מחזיר את ספרי היברובוקס מתוך מסד הקטלוגים החיצוני.
   Future<List<Book>> getHebrewBooks() async {
     return _loadBooks(tableName: 'hebrew_books', mapper: _mapHebrewBook);
@@ -155,7 +198,6 @@ class ExternalCatalogRepository {
     T empty,
   ) async {
     final dbPath = databasePath;
-    if (!await File(dbPath).exists()) return empty;
     final key = _catalogKey(dbPath);
     while (_catalogSwaps.containsKey(key)) {
       await _catalogSwaps[key];
@@ -164,6 +206,7 @@ class ExternalCatalogRepository {
     final queries = _mappingQueries.putIfAbsent(key, () => {});
     queries.add(finished.future);
     try {
+      if (!await File(dbPath).exists()) return empty;
       return await Isolate.run(() => query(dbPath));
     } finally {
       queries.remove(finished.future);
