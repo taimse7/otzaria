@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -107,6 +108,8 @@ class _StorageCardState extends State<_StorageCard> {
   bool _busy = true;
   bool _failed = false;
   bool _refreshPending = false;
+  Timer? _releaseTimer;
+  bool _slowRelease = false;
 
   bool get _current => mounted && identical(
     widget.registry.storageReader(widget.pluginId, widget.provider),
@@ -128,6 +131,7 @@ class _StorageCardState extends State<_StorageCard> {
 
   @override
   void dispose() {
+    _releaseTimer?.cancel();
     widget.registry.removeListener(_changed);
     super.dispose();
   }
@@ -207,13 +211,35 @@ class _StorageCardState extends State<_StorageCard> {
     });
   }
 
+  Future<void> _release(ExternalDetachableStorageReader reader) async {
+    if (!_canAct) return;
+    // The timer only changes the message. Only the host can confirm release.
+    _releaseTimer = Timer(const Duration(seconds: 5), () {
+      if (_current) setState(() => _slowRelease = true);
+    });
+    await _run(() async {
+      try {
+        return await reader.releaseStorage();
+      } finally {
+        _releaseTimer?.cancel();
+        _releaseTimer = null;
+        _slowRelease = false;
+      }
+    });
+  }
+
   Future<void> _change(Future<ExternalStorageState> Function() action) async {
     if (_canAct) await _run(action);
   }
 
   @override
   Widget build(BuildContext context) {
+    final releasing = _releaseTimer != null;
     final status = switch (_admission) {
+      _ when releasing && _slowRelease =>
+        'שחרור הכונן עדיין נמשך. יש להמתין לסיום הפעולות לפני הוצאת הכונן.',
+      _ when releasing => 'משחרר את הכונן…',
+      ExternalReaderAdmission.available when _busy => 'בודק כונן...',
       ExternalReaderAdmission.draining => 'ממתין לסיום שחרור משאבי הספרים',
       ExternalReaderAdmission.closeFailed => 'לא ניתן לשחרר את משאבי הספרים בבטחה',
       _ => switch (_state?.status) {
@@ -235,7 +261,7 @@ class _StorageCardState extends State<_StorageCard> {
             children: [
               Row(
                 children: [
-                  if (_admission == ExternalReaderAdmission.available &&
+                  if (!_busy && _admission == ExternalReaderAdmission.available &&
                       _state?.status == ExternalStorageStatus.ready) ...[
                     const Icon(Icons.check_circle_outline),
                     const SizedBox(width: AppTokens.spaceSM),
@@ -245,7 +271,7 @@ class _StorageCardState extends State<_StorageCard> {
               ),
               if (_state?.label case final label?)
                 Text(label, textDirection: TextDirection.ltr),
-              if (_admission == ExternalReaderAdmission.available &&
+              if (!_busy && _admission == ExternalReaderAdmission.available &&
                   _state?.status == ExternalStorageStatus.released)
                 const Text('כעת אפשר לבקש הוצאה בטוחה במערכת ההפעלה.'),
               if (_busy) const LinearProgressIndicator(),
@@ -271,7 +297,7 @@ class _StorageCardState extends State<_StorageCard> {
                         _state?.status != ExternalStorageStatus.released)
                       ActionButton.neutral(
                         text: 'שחרר כונן',
-                        onPressed: _canAct ? () => _change(detachable.releaseStorage) : null,
+                        onPressed: _canAct ? () => _release(detachable) : null,
                       ),
                     if (_state?.status != ExternalStorageStatus.ready &&
                         _state?.status != ExternalStorageStatus.unconfigured)

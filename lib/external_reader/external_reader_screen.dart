@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -63,7 +64,7 @@ class ExternalReaderScreen extends StatefulWidget {
 }
 
 class _ExternalReaderScreenState extends State<ExternalReaderScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   ExternalPageReaderRegistry get _registry =>
       widget.registry ?? ExternalPageReaderRegistry.instance;
   ExternalPageSession? _session;
@@ -115,6 +116,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _registry.addListener(_registryChanged);
     widget.tab.pageNavigationRequests.addListener(_externalNavigationRequested);
     _navigationTabs = TabController(length: 2, vsync: this)
@@ -145,8 +147,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
       // Hidden tabs retain document identity and position, but not rasters.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_active) {
-          _window?.showThumbnails(const []);
-          _window?.show(const []);
+          _window?.hide();
         }
       });
     }
@@ -277,6 +278,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   }
 
   Future<void> _start() async {
+    final opening = Stopwatch()..start();
     final session = _registry.createSession(
       widget.tab.readerId,
       widget.tab.request,
@@ -302,6 +304,14 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         _window = ExternalRasterWindow(
           session,
           onPageMeasured: (page, size) => _pageMeasured(session, page, size),
+          onFirstFrame: () {
+            if (!mounted || !_active || !identical(_session, session) ||
+                session.isClosed) return;
+            Timeline.instantSync(
+              'Local reader: focused frame',
+              arguments: {'sessionToFrameUs': opening.elapsedMicroseconds},
+            );
+          },
         );
         final tab = widget.tab;
         final page = tab.pageNumber.clamp(1, sizes.length);
@@ -363,14 +373,9 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         return;
       }
       final current = _sizes;
-      if (current == null) {
-        return;
-      }
-      final updated = List<ui.Size>.of(current);
-      for (final entry in batch.entries) {
-        updated[entry.key - 1] = entry.value;
-      }
-      setState(() => _sizes = List<ui.Size>.unmodifiable(updated));
+      if (current is! ExternalEstimatedPageSizes) return;
+      final updated = current.refined(batch);
+      setState(() => _sizes = updated);
       _requestSpread();
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -414,6 +419,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         ExternalRasterWindow.prefetchEdge, edges.values.reduce(math.max));
       _window?.show(
         pages,
+        focusPage: page,
         maxEdges: edges,
         prefetch: {
           for (final candidate in externalPrefetchPages(
@@ -455,7 +461,17 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   }
 
   @override
+  void didHaveMemoryPressure() {
+    if (_active) {
+      _window?.trimPrefetch();
+    } else {
+      _window?.hide();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _registry.removeListener(_registryChanged);
     widget.tab.pageNavigationRequests.removeListener(_externalNavigationRequested);
     _readerFocus.dispose();

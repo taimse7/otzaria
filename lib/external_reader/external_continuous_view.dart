@@ -27,7 +27,14 @@ class ExternalRasterPage extends StatelessWidget {
     animation: window,
     builder: (context, _) {
       final image = window.imageFor(page);
-      if (image != null) return RawImage(image: image, fit: BoxFit.contain);
+      if (image != null) {
+        if (window.awaitingFirstFrame) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) window.confirmFrame(page, image);
+          });
+        }
+        return RawImage(image: image, fit: BoxFit.contain);
+      }
       if (window.failed(page)) {
         return Center(
           child: ActionButton.ghost(
@@ -297,6 +304,7 @@ class _ExternalContinuousViewState extends State<ExternalContinuousView> {
       _lastReadingPage = page;
       widget.window.show(
         visible,
+        focusPage: page,
         maxEdges: {
           for (final page in visible)
             page: externalRasterEdge(layout.pageRect(page - 1).size, _pixelRatio),

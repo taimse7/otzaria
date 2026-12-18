@@ -533,7 +533,9 @@ void main() {
           ),
         ),
       );
-      await tester.pump();
+      // Resizing the same Dialog animates its inset padding. Measure the
+      // final surface after the transition, including the return to floating.
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       return tester.getSize(find.byKey(surface));
     }
@@ -590,6 +592,10 @@ void main() {
         tester, const Size(844, 390), AppDialogSize.large, maxWidth: 1000,
       );
       expect(short, const Size(844, 390));
+      final restored = await surfaceOf(
+        tester, const Size(1100, 760), AppDialogSize.large, maxWidth: 1000,
+      );
+      expect(restored, wide);
     });
 
     testWidgets('1024×600 (לא נמוך): large נשאר צף', (tester) async {

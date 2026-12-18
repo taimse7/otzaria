@@ -47,11 +47,15 @@ class _Reader implements ExternalStoragePageReader {
 class _DetachableReader extends _Reader implements ExternalDetachableStorageReader {
   int releases = 0;
   bool failRelease = false;
+  Completer<void>? releaseGate;
+  Completer<void>? resumeGate;
   int resumes = 0;
 
   @override
   Future<ExternalStorageState> releaseStorage() async {
     releases++;
+    final gate = releaseGate;
+    if (gate != null) await gate.future;
     if (failRelease) throw StateError('private-drive-path');
     state = (status: ExternalStorageStatus.released, label: null);
     return state;
@@ -60,6 +64,8 @@ class _DetachableReader extends _Reader implements ExternalDetachableStorageRead
   @override
   Future<ExternalStorageState> resumeStorage() async {
     resumes++;
+    final gate = resumeGate;
+    if (gate != null) await gate.future;
     state = (status: ExternalStorageStatus.ready, label: '/saved');
     return state;
   }
@@ -140,6 +146,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(detachable.resumes, 1);
     expect(detachable.selections, isEmpty);
+    expect(find.text('הכונן זוהה בהצלחה'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('slow release waits for confirmation and resume hides eject advice', (tester) async {
+    registry.unregister(readerId: owner, provider: 'otzar', reader: reader);
+    final gate = Completer<void>();
+    final resume = Completer<void>();
+    final detachable = _DetachableReader()
+      ..state = (status: ExternalStorageStatus.ready, label: '/saved')
+      ..releaseGate = gate
+      ..resumeGate = resume;
+    registry.register(readerId: owner, provider: 'otzar', reader: detachable);
+    await show(tester, picker: (_, {required isDriveRoot}) async => null);
+    final advice = find.text('כעת אפשר לבקש הוצאה בטוחה במערכת ההפעלה.');
+    await tester.tap(find.text('שחרר כונן'));
+    await tester.pump();
+    expect(find.text('משחרר את הכונן…'), findsOneWidget);
+    expect(find.text('הכונן זוהה בהצלחה'), findsNothing);
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.textContaining('שחרור הכונן עדיין נמשך'), findsOneWidget);
+    expect(advice, findsNothing);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(advice, findsOneWidget);
+    await tester.tap(find.text('חבר כונן שמור'));
+    await tester.pump();
+    expect(advice, findsNothing);
+    expect(find.text('הכונן שוחרר על ידי אוצריא'), findsNothing);
+    resume.complete();
+    await tester.pumpAndSettle();
     expect(find.text('הכונן זוהה בהצלחה'), findsOneWidget);
     await finish(tester);
   });

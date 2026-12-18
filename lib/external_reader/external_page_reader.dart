@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:developer' show TimelineTask;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +18,49 @@ bool validExternalPageSize(ui.Size size) =>
     size.height >= 1 &&
     size.width <= 1000000 &&
     size.height <= 1000000;
+
+/// Immutable snapshot. Reader callbacks use page numbers, layout uses indices.
+final class ExternalEstimatedPageSizes extends ListBase<ui.Size> {
+  ExternalEstimatedPageSizes._(this._count, this.estimate, this.overrides);
+
+  final int _count;
+  final ui.Size estimate;
+  final Map<int, ui.Size> overrides;
+
+  ExternalEstimatedPageSizes refined(Map<int, ui.Size> pages) {
+    final next = Map<int, ui.Size>.of(overrides);
+    for (final entry in pages.entries) {
+      final index = RangeError.checkValidIndex(entry.key - 1, this);
+      if (!validExternalPageSize(entry.value)) {
+        throw const FormatException('Invalid measured page dimensions');
+      }
+      if (entry.value == estimate) {
+        next.remove(index);
+      } else {
+        next[index] = entry.value;
+      }
+    }
+    return ExternalEstimatedPageSizes._(
+      length, estimate, UnmodifiableMapView(next),
+    );
+  }
+
+  @override
+  int get length => _count;
+
+  @override
+  set length(int value) => throw UnsupportedError('Read-only page sizes');
+
+  @override
+  ui.Size operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    return overrides[index] ?? estimate;
+  }
+
+  @override
+  void operator []=(int index, ui.Size value) =>
+      throw UnsupportedError('Read-only page sizes');
+}
 
 /// Catalog identity only. Neither a filesystem path nor an authorization token.
 class ExternalReaderRequest {
@@ -477,14 +522,14 @@ class ExternalPageSession {
       throw StateError('Reader session is closed');
     }
     if (document is! ExternalLazyPageDocument) {
-      return pageSizes();
+      return _readPageSizes(document);
     }
     final count = _pageCount!;
     final estimate = document.estimatedPageSize;
     if (!validExternalPageSize(estimate)) {
       throw const FormatException('Invalid external page layout estimate');
     }
-    return List<ui.Size>.unmodifiable(List<ui.Size>.filled(count, estimate));
+    return ExternalEstimatedPageSizes._(count, estimate, const {});
   }
 
   Future<List<ui.Size>> pageSizes() async {
@@ -493,9 +538,12 @@ class ExternalPageSession {
     if (document is ExternalLazyPageDocument) {
       throw StateError('Lazy document requires viewport geometry');
     }
-    final count = _pageCount!;
-    return List<ui.Size>.unmodifiable(
-      List.generate(count, (index) {
+    return _readPageSizes(document);
+  }
+
+  List<ui.Size> _readPageSizes(ExternalPageDocument document) {
+    return UnmodifiableListView<ui.Size>(
+      List<ui.Size>.generate(_pageCount!, (index) {
         final size = document.pageSize(index + 1);
         if (!validExternalPageSize(size)) {
           throw const FormatException('Invalid external page dimensions');
@@ -505,10 +553,13 @@ class ExternalPageSession {
     );
   }
 
+  bool _firstRasterPending = true;
+
   Future<ui.Image> renderPage(
     int pageNumber, {
     int maxEdge = maxRasterEdge,
     void Function(int page, ui.Size size)? onPageMeasured,
+    bool Function()? stillNeeded,
   }) async {
     if (_closed) throw StateError('Reader session is closed');
     if (_rendering != null || _printOperation != null) {
@@ -517,11 +568,16 @@ class ExternalPageSession {
     if (pageNumber < 1 || maxEdge < 1 || maxEdge > maxRasterEdge) {
       throw ArgumentError('Invalid page or raster bound');
     }
-    final work = _render(pageNumber, maxEdge, onPageMeasured);
+    final trace = _firstRasterPending ? TimelineTask() : null;
+    trace?.start('Local reader: first raster');
+    final work = _render(pageNumber, maxEdge, onPageMeasured, stillNeeded, trace);
     _rendering = work;
     try {
-      return await work;
+      final image = await work;
+      _firstRasterPending = false;
+      return image;
     } finally {
+      trace?.finish();
       _rendering = null;
     }
   }
@@ -530,9 +586,18 @@ class ExternalPageSession {
     int pageNumber,
     int maxEdge,
     void Function(int page, ui.Size size)? onPageMeasured,
+    bool Function()? stillNeeded,
+    TimelineTask? trace,
   ) async {
+    void checkDemand() {
+      if (_closed) throw StateError('Reader session is closed');
+      if (stillNeeded != null && !stillNeeded()) {
+        throw const ExternalRasterSuperseded();
+      }
+    }
+
     final document = await _open();
-    if (_closed) throw StateError('Reader session is closed');
+    checkDemand();
     final count = _pageCount!;
     if (pageNumber > count) {
       throw RangeError.range(pageNumber, 1, count);
@@ -546,11 +611,12 @@ class ExternalPageSession {
         throw const FormatException('Invalid external page dimensions');
       }
       _measured[pageNumber] = size;
+      // Keep valid metrics even when navigation supersedes this decode.
+      checkDemand();
       onPageMeasured?.call(pageNumber, size);
-      if (_closed) {
-        throw StateError('Reader session is closed');
-      }
+      checkDemand();
     }
+    trace?.instant('Render page');
     final image = await document.renderPage(pageNumber, maxEdge: maxEdge);
     if (_closed || image.width > maxEdge || image.height > maxEdge) {
       image.dispose();
@@ -615,4 +681,9 @@ class ExternalPageSession {
     }
     await document.close();
   }
+}
+
+/// The viewport changed before the native raster operation started.
+final class ExternalRasterSuperseded implements Exception {
+  const ExternalRasterSuperseded();
 }

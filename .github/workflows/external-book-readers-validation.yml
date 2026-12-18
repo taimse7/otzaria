@@ -16,7 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        # macOS is opt-in for an explicitly marked validation push only.
+        os: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[reader-macos]') && '["windows-latest","macos-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -24,6 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Require Windows x64
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') {

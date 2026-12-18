@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' show TimelineTask;
 import 'dart:io';
 
 import 'package:otzaria/external_reader/external_page_reader.dart';
@@ -29,6 +30,18 @@ typedef AuthorizedDocumentOpener = Future<ExternalPageDocument> Function(
   ExternalReaderRequest request,
   String sourcePath,
 );
+
+// Only identical in-flight UI hints from the same selection may share
+// work. Include all request fields, not merely a numeric catalog ID.
+typedef _AvailabilityKey = ({
+  int generation,
+  String directory,
+  int id,
+  String provider,
+  String catalogId,
+  String bookUid,
+  String title,
+});
 
 /// Composes the host storage UI with the existing bounded locator. No private
 /// format implementation, decoding, or JavaScript access lives here.
@@ -80,6 +93,7 @@ final class SelectedLocalBookReader implements
   // Bound host policy work as well as the underlying filesystem probes.
   static const maxConcurrentAvailabilityChecks = 4;
   static const maxConcurrentOpens = 2;
+  final _availabilityInFlight = <_AvailabilityKey, Future<bool>>{};
   int _activeChecks = 0;
   int _activeOpens = 0;
   int _generation = 0;
@@ -559,19 +573,47 @@ final class SelectedLocalBookReader implements
     if (!_active(generation) || directory == null || id == null || id <= 0) {
       return false;
     }
+    final key = (
+      generation: generation,
+      directory: directory,
+      id: id,
+      provider: request.provider,
+      catalogId: request.catalogId,
+      bookUid: request.bookUid,
+      title: request.title,
+    );
+    final existing = _availabilityInFlight[key];
+    if (existing != null) {
+      return existing;
+    }
     if (_activeChecks >= maxConcurrentAvailabilityChecks) {
       return false;
     }
     _activeChecks++;
+    final work = _checkAvailability(key, request);
+    _availabilityInFlight[key] = work;
+    return work;
+  }
+
+  Future<bool> _checkAvailability(
+    _AvailabilityKey key,
+    ExternalReaderRequest request,
+  ) async {
     try {
-      if (await _authorizationFailure(directory, request, generation) != null) {
+      if (await _authorizationFailure(
+        key.directory, request, key.generation,
+      ) != null) {
         return false;
       }
-      final result = await _locator.presence(id);
-      return _active(generation) && result == LocalBookPresence.present;
+      final result = await _locator.presence(key.id);
+      return _active(key.generation) && result == LocalBookPresence.present;
     } on Exception {
       return false;
     } finally {
+      // No completed authorization result is cached. New requests revalidate.
+      // Entries from an invalidated generation keep their bounded slot until
+      // the physical check completes and can never serve a newer selection.
+      _availabilityInFlight.remove(key);
       _activeChecks--;
       _signalIdle();
     }
@@ -602,10 +644,12 @@ final class SelectedLocalBookReader implements
         ExternalReaderOpenFailureReason.storageUnavailable,
       );
     }
+    final trace = TimelineTask()..start('Local reader: open');
     _activeOpens++;
     try {
-      return await _openCurrent(request, id, directory, generation);
+      return await _openCurrent(request, id, directory, generation, trace);
     } finally {
+      trace.finish();
       _activeOpens--;
       _signalIdle();
     }
@@ -616,6 +660,7 @@ final class SelectedLocalBookReader implements
     int id,
     String directory,
     int generation,
+    TimelineTask trace,
   ) async {
     await _requireAuthorization(directory, request, generation);
     if (!_active(generation)) {
@@ -623,7 +668,9 @@ final class SelectedLocalBookReader implements
         ExternalReaderOpenFailureReason.selectionChanged,
       );
     }
+    trace.instant('Locate file');
     final path = await _locator.resolveForOpen(id);
+    trace.instant('Recheck access');
     if (!_active(generation)) {
       throw ExternalReaderOpenFailure(
         ExternalReaderOpenFailureReason.selectionChanged,
@@ -640,7 +687,9 @@ final class SelectedLocalBookReader implements
         ExternalReaderOpenFailureReason.selectionChanged,
       );
     }
+    trace.instant('Open engine');
     final document = await _openAuthorized(request, path);
+    trace.instant('Verify opened source');
     if (!_active(generation)) {
       await _closeRejectedDocument(document, generation);
       throw ExternalReaderOpenFailure(

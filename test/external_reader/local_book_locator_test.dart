@@ -36,6 +36,19 @@ void main() {
     expect(await locator.presence(0), LocalBookPresence.unavailable);
   });
 
+  test('an open cannot outlive its selection or reuse a deleted file', () async {
+    final books = await folder('books');
+    final file = await book(books, 42);
+    expect(await locator.select(root.path), isTrue);
+    final pending = locator.resolveForOpen(42);
+    locator.clear();
+    expect(await pending, isNull);
+    expect(await locator.select(root.path), isTrue);
+    expect(await locator.resolveForOpen(42), await file.resolveSymbolicLinks());
+    await file.delete();
+    expect(await locator.resolveForOpen(42), isNull);
+  });
+
   test('explicit directory and Books spelling work on local storage', () async {
     final capitalized = await folder('Books');
     await book(capitalized, 12);

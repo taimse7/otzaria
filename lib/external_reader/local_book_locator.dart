@@ -173,8 +173,14 @@ final class LocalBookLocator {
           FileSystemEntityType.file) {
         return null;
       }
-      final currentDirectory = await Directory(directory).resolveSymbolicLinks();
-      final canonical = await File(candidate).resolveSymbolicLinks();
+      if (generation != _generation) return null;
+      // Resolve both fresh paths concurrently after rejecting file links.
+      final paths = await Future.wait<String>([
+        Directory(directory).resolveSymbolicLinks(),
+        File(candidate).resolveSymbolicLinks(),
+      ]);
+      final currentDirectory = paths[0];
+      final canonical = paths[1];
       if (generation != _generation ||
           !p.equals(directory, currentDirectory) ||
           !p.equals(candidate, canonical)) {

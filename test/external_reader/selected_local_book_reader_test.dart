@@ -342,13 +342,82 @@ void main() {
     policy.readGate = Completer<void>();
     final checks = [
       for (var i = 0; i < SelectedLocalBookReader.maxConcurrentAvailabilityChecks; i++)
-        reader.isLocallyAvailable(request(123)),
+        reader.isLocallyAvailable(request(123 + i)),
     ];
-    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    expect(await reader.isLocallyAvailable(request(999)), isFalse);
     expect(policy.readChecks, SelectedLocalBookReader.maxConcurrentAvailabilityChecks);
+    // An already admitted exact request can still join while the gate is full.
+    final duplicate = reader.isLocallyAvailable(request(123));
     policy.readGate!.complete();
-    expect(await Future.wait(checks), everyElement(isTrue));
+    expect(
+      await Future.wait(checks),
+      [true, for (var i = 1; i < checks.length; i++) false],
+    );
+    expect(await duplicate, isTrue);
     expect(await reader.isLocallyAvailable(request(123)), isTrue);
+    expect(policy.readChecks, SelectedLocalBookReader.maxConcurrentAvailabilityChecks + 1);
+  });
+
+  test('duplicate hints coalesce without caching completed authorization', () async {
+    await reader.selectStorage(root.path, isDriveRoot: true);
+    final gate = Completer<void>();
+    policy.readGate = gate;
+    final duplicates = [
+      for (var i = 0; i < 100; i++) reader.isLocallyAvailable(request(123)),
+    ];
+    final missing = reader.isLocallyAvailable(request(124));
+    expect(policy.readChecks, 2);
+    gate.complete();
+    expect(await Future.wait(duplicates), everyElement(isTrue));
+    expect(await missing, isFalse);
+    policy.allowed = false;
+    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    expect(policy.readChecks, 3);
+    await expectLater(reader.open(request(123)),
+        failsWith(ExternalReaderOpenFailureReason.accessDenied));
+    expect(policy.readChecks, 4);
+    expect(opened, isEmpty);
+  });
+
+  test('distinct request metadata does not share a policy check', () async {
+    await reader.selectStorage(root.path, isDriveRoot: true);
+    final gate = Completer<void>();
+    policy.readGate = gate;
+    final first = reader.isLocallyAvailable(request(123));
+    final renamed = reader.isLocallyAvailable(ExternalReaderRequest(
+      provider: 'otzar',
+      catalogId: '123',
+      bookUid: 'ext:oh:123',
+      title: 'Different title',
+    ));
+    expect(policy.readChecks, 2);
+    gate.complete();
+    expect(await Future.wait([first, renamed]), everyElement(isTrue));
+  });
+
+  test('release drains one shared hint and invalidates all its callers', () async {
+    await reader.selectStorage(root.path, isDriveRoot: true);
+    final gate = Completer<void>();
+    policy.readGate = gate;
+    final hints = [
+      for (var i = 0; i < 20; i++) reader.isLocallyAvailable(request(123)),
+    ];
+    expect(policy.readChecks, 1);
+    var released = false;
+    final release = reader.releaseStorage().then((state) {
+      released = true;
+      return state;
+    });
+    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    expect(released, isFalse);
+    gate.complete();
+    expect(await Future.wait(hints), everyElement(isFalse));
+    expect((await release).status, ExternalStorageStatus.released);
+    expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    policy.restorePath = root.path;
+    expect((await reader.resumeStorage()).status, ExternalStorageStatus.ready);
+    expect(await reader.isLocallyAvailable(request(123)), isTrue);
+    expect(policy.readChecks, 2);
   });
 
   test('open requests are bounded and release slots after completion', () async {

@@ -1268,6 +1268,87 @@ void main() {
     expect(layout.visiblePages(layout.offsetFor(1000)), [1000]);
   });
 
+  test('uniform layout matches the dense geometry path at zoom and margin boundaries', () {
+    const count = 128;
+    for (final size in [
+      const ui.Size(600, 800),
+      const ui.Size(1200, 500),
+      const ui.Size(800, 100),
+    ]) {
+      for (final zoom in [1.0, 1.83, 4.0]) {
+        for (final fitWidth in [false, true]) {
+          const viewport = ui.Size(913, 657);
+          final uniform = ExternalContinuousLayout(
+            pageSizes: List.filled(count, size),
+            viewport: viewport,
+            zoom: zoom,
+            fitWidth: fitWidth,
+          );
+          // A different final page forces the original dense path, without
+          // changing any prefix geometry for the preceding identical pages.
+          final dense = ExternalContinuousLayout(
+            pageSizes: [...List.filled(count, size), const ui.Size(333, 777)],
+            viewport: viewport,
+            zoom: zoom,
+            fitWidth: fitWidth,
+          );
+          expect(uniform.totalExtent, dense.offsetFor(count + 1));
+          for (var index = 0; index < count; index++) {
+            expect(uniform.pageRect(index), dense.pageRect(index));
+            expect(uniform.extent(index), dense.extent(index));
+            expect(uniform.offsetFor(index + 1), dense.offsetFor(index + 1));
+          }
+          for (final page in [1, 23, 64, 100]) {
+            final rect = uniform.pageRect(page - 1);
+            for (final offset in [
+              uniform.offsetFor(page),
+              rect.top,
+              rect.center.dy,
+              rect.bottom - 0.001,
+            ]) {
+              expect(uniform.readingPageAt(offset), dense.readingPageAt(offset));
+              expect(uniform.visiblePages(offset), dense.visiblePages(offset));
+              expect(uniform.anchorAt(offset), dense.anchorAt(offset));
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('uniform 100000-page layout preserves navigation and bounded visibility', () {
+    const count = 100000;
+    final layout = ExternalContinuousLayout(
+      pageSizes: List.filled(count, const ui.Size(600, 800)),
+      viewport: const ui.Size(913, 657),
+      zoom: 1.83,
+    );
+    expect(layout.count, count);
+    for (final page in [1, 50000, count]) {
+      final offset = layout.offsetFor(page);
+      expect(layout.pageAt(offset), page);
+      final rect = layout.pageRect(page - 1);
+      final point = rect.center;
+      final anchor = layout.focalAnchorAt(point);
+      expect(anchor.vertical.page, page);
+      final restored = layout.pointForFocalAnchor(anchor);
+      expect(restored.dx, closeTo(point.dx, 0.000001));
+      expect(restored.dy, closeTo(point.dy, 0.000001));
+      expect(layout.visiblePages(offset).length, lessThanOrEqualTo(3));
+    }
+    expect(layout.visiblePages(layout.offsetFor(count)), [count]);
+    expect(() => layout.pageRect(-1), throwsRangeError);
+    expect(() => layout.pageRect(count), throwsRangeError);
+    expect(
+      () => ExternalContinuousLayout(
+        pageSizes: List.filled(5, ui.Size.zero),
+        viewport: const ui.Size(913, 657),
+        zoom: 1,
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('fit width uses the available width and spread geometry stays proportional', () {
     const viewport = ui.Size(1000, 600);
     const sizes = [ui.Size(600, 800), ui.Size(600, 800)];
@@ -1933,6 +2014,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('estimated layout can jump to the last page before measurement', () async {
+    const count = ExternalPageSession.maxPageCount;
+    final doc = _LazyDocument(count: count, size: const ui.Size(800, 600));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    addTearDown(session.close);
+    final sizes = (await session.initialPageSizes()) as ExternalEstimatedPageSizes;
+    expect(sizes.overrides, isEmpty);
+    final layout = ExternalContinuousLayout(
+      pageSizes: sizes, viewport: const Size(1100, 750), zoom: 1,
+    );
+    expect(layout.pageAt(layout.offsetFor(count)), count);
+    expect(layout.visiblePages(layout.offsetFor(count)), [count]);
+    expect(doc.measured, isEmpty);
+    expect(doc.renders, isEmpty);
+    expect(() => sizes[count], throwsRangeError);
+    expect(() => sizes[0] = ui.Size.zero, throwsUnsupportedError);
+    expect(() => sizes.refined({0: sizes.first}), throwsRangeError);
+    expect(() => sizes.refined({1: ui.Size.zero}), throwsFormatException);
+  });
+
+  test('measured exceptions match dense layout across zoom and fit modes', () async {
+    final doc = _LazyDocument(count: 40, size: const ui.Size(800, 600));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    addTearDown(session.close);
+    final original = (await session.initialPageSizes()) as ExternalEstimatedPageSizes;
+    final sizes = original.refined(const {
+      40: Size(900, 300), 1: Size(100, 800), 22: Size(500, 500),
+    }).refined(const {21: Size(900, 200)});
+    expect(original.overrides, isEmpty);
+    expect(sizes[20], const Size(900, 200));
+    expect(sizes.refined({21: original.estimate}).overrides.length, 3);
+    expect(sizes.overrides.length, 4);
+    expect(() => sizes.overrides.clear(), throwsUnsupportedError);
+    for (final fit in [false, true]) {
+      for (final zoom in [1.0, 1.37, 4.0]) {
+        ExternalContinuousLayout build(List<Size> pages) => ExternalContinuousLayout(
+          pageSizes: pages, viewport: const Size(1023, 791), zoom: zoom, fitWidth: fit,
+        );
+        final sparse = build(sizes);
+        final dense = build(List<Size>.of(sizes));
+        expect(sparse.totalExtent, closeTo(dense.totalExtent, 1e-6));
+        for (var i = 0; i < sizes.length; i++) {
+          final rect = sparse.pageRect(i);
+          final reference = dense.pageRect(i);
+          expect(rect.top, closeTo(reference.top, 1e-6));
+          expect(rect.width, reference.width);
+          expect(rect.height, closeTo(reference.height, 1e-6));
+          expect(sparse.pageAt(sparse.offsetFor(i + 1)), i + 1);
+          expect(sparse.extent(i), closeTo(dense.extent(i), 1e-6));
+        }
+      }
+    }
+  });
+
   test('lazy geometry reads only demanded pages and caches exact dimensions', () async {
     final doc = _LazyDocument(count: 1000, size: const ui.Size(800, 600));
     final session = ExternalPageSession(_FixedReader(doc), request(101));
@@ -2057,6 +2192,21 @@ void main() {
     expect(externalPrefetchPages([], 10, forward: true), isEmpty);
   });
 
+  testWidgets('render the requested page before its visible neighbor', (tester) async {
+    final doc = _LazyDocument(count: 20, size: const ui.Size(800, 600));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    await session.initialPageSizes();
+    final window = ExternalRasterWindow(session);
+    window.show(const [2, 3], focusPage: 3);
+    await tester.pump();
+    expect(doc.renders, [3, 2]);
+    window.show(const [5, 6], focusPage: 7);
+    await tester.pump();
+    expect(doc.renders, [3, 2, 5, 6]);
+    window.dispose();
+    await session.close();
+  });
+
   testWidgets('prefetch waits, reuses raster and promotes exact geometry', (tester) async {
     final doc = _LazyDocument(count: 20, size: const ui.Size(800, 600));
     final session = ExternalPageSession(_FixedReader(doc), request(101));
@@ -2117,6 +2267,151 @@ void main() {
     expect(doc.closes, 1);
   });
 
+  testWidgets('memory pressure trims predictions until visible pages change', (tester) async {
+    final reader = _Reader(count: 20);
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    final window = ExternalRasterWindow(session);
+    window.show([1], prefetch: {2: 512, 3: 512});
+    await tester.pump();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    await tester.pump();
+    expect(window.retainedPrefetchCount, 2);
+    final visible = window.imageFor(1);
+    expect(visible, isNotNull);
+    window.trimPrefetch();
+    expect(window.retainedCount, 1);
+    expect(window.imageFor(1), same(visible));
+    window.show([1], prefetch: {2: 512});
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(doc.renders, [1, 2, 3]);
+    window.show([4], prefetch: {5: 512});
+    await tester.pump();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    await tester.pump();
+    expect(doc.renders, [1, 2, 3, 4, 5]);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('hidden window drops thumbnails and late prefetch together', (tester) async {
+    final reader = _Reader(count: 20);
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    final window = ExternalRasterWindow(session);
+    window.show([1], prefetch: {2: 512, 3: 512});
+    await tester.pump();
+    window.showThumbnails([6]);
+    await tester.pump();
+    expect(window.retainedThumbnailCount, 1);
+    final pending = Completer<ui.Image>();
+    doc.pending = pending;
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(doc.renders, [1, 6, 2]);
+    var notifications = 0;
+    window.addListener(() => notifications++);
+    window.hide();
+    expect(notifications, 1);
+    expect(window.retainedThumbnailCount, 0);
+    expect(window.retainedCount, 0);
+    doc.pending = null;
+    pending.complete(sampleImage());
+    await tester.pump();
+    expect(window.retainedCount, 0);
+    expect(doc.renders, [1, 6, 2]);
+    window.show([7]);
+    await tester.pump();
+    expect(window.imageFor(7), isNotNull);
+    expect(reader.documents, hasLength(1));
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('zoom changes during measurement decode only the final size', (tester) async {
+    final doc = _LazyDocument(count: 20, size: const Size(600, 800));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    final window = ExternalRasterWindow(session);
+    final gate = Completer<ui.Size>();
+    doc.pendingMeasure = gate;
+    window.show([1], maxEdges: {1: 512});
+    await tester.pump();
+    expect(doc.measured, [1]);
+    window.show([1], maxEdges: {1: 1024});
+    window.show([1], maxEdges: {1: 2048});
+    gate.complete(doc.size);
+    await tester.pump();
+    expect(doc.measured, [1]);
+    expect(doc.edges, [2048]);
+    expect(window.failed(1), isFalse);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('hide and return ignores an earlier failure for the same page', (tester) async {
+    final doc = _Document(count: 20, size: const Size(600, 800));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    final window = ExternalRasterWindow(session);
+    final gate = Completer<ui.Image>();
+    doc.pending = gate;
+    window.show([4]);
+    await tester.pump();
+    window.hide();
+    window.show([4]);
+    doc.pending = null;
+    gate.completeError(StateError('old viewport'));
+    await tester.pump();
+    expect(doc.renders, [4, 4]);
+    expect(window.failed(4), isFalse);
+    expect(window.imageFor(4), isNotNull);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('failed prefetch cannot poison a promoted page', (tester) async {
+    final doc = _Document(count: 20, size: const Size(600, 800));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    final window = ExternalRasterWindow(session);
+    window.show([1], prefetch: {2: 512});
+    await tester.pump();
+    final gate = Completer<ui.Image>();
+    doc.pending = gate;
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(doc.renders, [1, 2]);
+    window.show([2], maxEdges: {2: 512});
+    doc.pending = null;
+    gate.completeError(StateError('prefetch failed'));
+    await tester.pump();
+    expect(doc.renders, [1, 2, 2]);
+    expect(window.imageFor(2), isNotNull);
+    expect(window.failed(2), isFalse);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('session release drains measurement without starting a decode', (tester) async {
+    final doc = _LazyDocument(count: 20, size: const Size(600, 800));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    final window = ExternalRasterWindow(session);
+    final gate = Completer<ui.Size>();
+    doc.pendingMeasure = gate;
+    window.show([1, 2]);
+    window.showThumbnails([3]);
+    await tester.pump();
+    expect(doc.measured, [1]);
+    final closing = session.close();
+    expect(doc.closes, 0);
+    gate.complete(doc.size);
+    await tester.pump();
+    await closing;
+    expect(doc.renders, isEmpty);
+    expect(doc.closes, 1);
+    expect(window.failed(1), isFalse);
+    expect(window.retainedCount, 0);
+    window.dispose();
+  });
+
   testWidgets('closing a session during prefetch never publishes a late raster', (tester) async {
     final reader = _Reader(count: 20);
     final session = ExternalPageSession(reader, request(101));
@@ -2142,17 +2437,224 @@ void main() {
     window.dispose();
   });
 
+  testWidgets('queued windows follow the latest jump and discard hidden work', (tester) async {
+    final docs = List.generate(4, (_) => _Document(count: 20, size: const Size(600, 800)));
+    final sessions = [
+      for (final doc in docs) ExternalPageSession(_FixedReader(doc), request(101)),
+    ];
+    final windows = [for (final session in sessions) ExternalRasterWindow(session)];
+    final gate = Completer<ui.Image>();
+    docs[0].pending = gate;
+    docs[1].pending = Completer<ui.Image>();
+    final second = docs[1].pending!;
+    for (final window in windows) {
+      window.show([1]);
+    }
+    await tester.pump();
+    expect(docs[0].renders, [1]);
+    expect(docs[1].renders, [1]);
+    expect(docs[2].renders, isEmpty);
+    expect(docs[3].renders, isEmpty);
+    windows[2].hide();
+    windows[3].show([17]);
+    gate.complete(sampleImage());
+    await tester.pump();
+    expect(docs[2].renders, isEmpty);
+    expect(docs[3].renders, [17]);
+    second.complete(sampleImage());
+    await tester.pump();
+    for (final window in windows) {
+      window.dispose();
+    }
+    for (final session in sessions) {
+      await session.close();
+    }
+  });
+
+  testWidgets('a missing page outranks a queued upgrade across readers', (tester) async {
+    final docs = List.generate(4, (_) => _Document(count: 20, size: const Size(600, 800)));
+    final sessions = [
+      for (final doc in docs) ExternalPageSession(_FixedReader(doc), request(101)),
+    ];
+    final windows = [for (final session in sessions) ExternalRasterWindow(session)];
+    windows[2].show([3], maxEdges: {3: 512});
+    await tester.pump();
+    final initial = windows[2].imageFor(3);
+    expect(initial, isNotNull);
+    for (final i in [0, 1, 3]) {
+      docs[i].pending = Completer<ui.Image>();
+    }
+    windows[0].show([1]);
+    windows[1].show([2]);
+    await tester.pump();
+    windows[2].show([3], maxEdges: {3: 2048});
+    windows[3].show([4]);
+    await tester.pump();
+    expect(docs[3].renders, isEmpty);
+    docs[0].pending!.complete(sampleImage());
+    await tester.pump();
+    expect(docs[3].renders, [4]);
+    expect(docs[2].edges, [512]);
+    expect(windows[2].imageFor(3), same(initial));
+    docs[3].pending!.complete(sampleImage());
+    docs[1].pending!.complete(sampleImage());
+    await tester.pump();
+    expect(docs[2].edges, [512, 2048]);
+    for (final window in windows) {
+      window.dispose();
+    }
+    for (final session in sessions) {
+      await session.close();
+    }
+  });
+
+  testWidgets('background work leaves a slot for another reader', (tester) async {
+    final docs = List.generate(3, (_) => _Document(count: 20, size: const Size(600, 800)));
+    final sessions = [
+      for (final doc in docs) ExternalPageSession(_FixedReader(doc), request(101)),
+    ];
+    final windows = [for (final session in sessions) ExternalRasterWindow(session)];
+    windows[0].show([1]);
+    windows[1].show([2]);
+    await tester.pump();
+    final gate = Completer<ui.Image>();
+    docs[0].pending = gate;
+    windows[0].showThumbnails([6]);
+    windows[1].showThumbnails([7]);
+    windows[2].show([8]);
+    await tester.pump();
+    expect(docs[0].renders, [1, 6]);
+    expect(docs[1].renders, [2]);
+    expect(docs[2].renders, [8]);
+    windows[1].dispose();
+    gate.complete(sampleImage());
+    await tester.pump();
+    expect(docs[1].renders, [2]);
+    windows[0].dispose();
+    windows[2].dispose();
+    for (final session in sessions) {
+      await session.close();
+    }
+  });
+
+  testWidgets('tight budgets preserve focus and upgrade on focus change', (tester) async {
+    final budget = ExternalRasterBudget(readingLimit: 0, thumbnailLimit: 0);
+    final doc = _Document(count: 10, size: const Size(600, 800));
+    final session = ExternalPageSession(_FixedReader(doc), request(101));
+    final window = ExternalRasterWindow(session, budget: budget);
+    window.show([1, 2], focusPage: 2);
+    window.showThumbnails([3]);
+    await tester.pump();
+    expect(doc.renders, [2, 1, 3]);
+    expect(doc.edges, [2048, 1024, 96]);
+    const bytes = 6 * 8 * 4;
+    expect(budget.readingBytes, 2 * bytes);
+    expect(budget.thumbnailBytes, bytes);
+    final focused = window.imageFor(2);
+    window.show([1, 2], focusPage: 1);
+    await tester.pump();
+    expect(doc.renders, [2, 1, 3, 1]);
+    expect(doc.edges.last, 2048);
+    expect(window.imageFor(2), same(focused));
+    expect(budget.readingBytes, 2 * bytes);
+    window.showThumbnails(const []);
+    expect(budget.thumbnailBytes, 0);
+    window.hide();
+    expect(budget.readingBytes, 0);
+    window.dispose();
+    await session.close();
+  });
+
+  testWidgets('overflow drops only speculative images in the new window', (tester) async {
+    const bytes = 6 * 8 * 4;
+    final budget = ExternalRasterBudget(prefetchLimit: bytes);
+    final first = ExternalPageSession(_Reader(count: 20), request(101));
+    final second = ExternalPageSession(_Reader(count: 20), request(102));
+    final a = ExternalRasterWindow(first, budget: budget);
+    final b = ExternalRasterWindow(second, budget: budget);
+    a.show([1], prefetch: {2: 512});
+    await tester.pump();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(budget.prefetchBytes, bytes);
+    b.show([3], prefetch: {4: 512});
+    await tester.pump();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(a.imageFor(2), isNotNull);
+    expect(b.imageFor(3), isNotNull);
+    expect(b.imageFor(4), isNull);
+    expect(budget.readingBytes, 2 * bytes);
+    expect(budget.prefetchBytes, bytes);
+    a.show([2], maxEdges: {2: 512});
+    expect(budget.prefetchBytes, 0);
+    expect(budget.readingBytes, 2 * bytes);
+    b.dispose();
+    expect(budget.readingBytes, bytes);
+    a.dispose();
+    expect(budget.readingBytes, 0);
+    await first.close();
+    await second.close();
+  });
+
+  testWidgets('shared speculative bytes track promotion, hide and disposal', (tester) async {
+    final first = ExternalPageSession(_Reader(count: 20), request(101));
+    final second = ExternalPageSession(_Reader(count: 20), request(102));
+    final a = ExternalRasterWindow(first);
+    final b = ExternalRasterWindow(second);
+    final baseline = ExternalRasterWindow.sharedPrefetchBytes;
+    const bytes = 6 * 8 * 4;
+    a.show([1], prefetch: {2: 512});
+    b.show([3], prefetch: {4: 512});
+    await tester.pump();
+    await tester.pump(ExternalRasterWindow.prefetchDelay);
+    expect(ExternalRasterWindow.sharedPrefetchBytes, baseline + 2 * bytes);
+    a.show([2], maxEdges: {2: 512});
+    expect(ExternalRasterWindow.sharedPrefetchBytes, baseline + bytes);
+    b.hide();
+    expect(ExternalRasterWindow.sharedPrefetchBytes, baseline);
+    a.dispose();
+    b.dispose();
+    expect(ExternalRasterWindow.sharedPrefetchBytes, baseline);
+    await first.close();
+    await second.close();
+  });
+
+  testWidgets('sidebar waits for focus and only the focused frame counts', (tester) async {
+    final reader = _Reader(count: 20);
+    final session = ExternalPageSession(reader, request(101));
+    await session.pageCount();
+    final doc = reader.documents.single;
+    var frames = 0;
+    final window = ExternalRasterWindow(session, onFirstFrame: () => frames++);
+    window.showThumbnails([1, 2]);
+    await tester.pump();
+    expect(doc.renders, isEmpty);
+    window.show([9, 10], focusPage: 10);
+    await tester.pump();
+    expect(doc.renders, [10, 9, 1, 2]);
+    window.confirmFrame(9, window.imageFor(9)!);
+    expect(frames, 0);
+    await tester.pumpWidget(ExternalRasterPage(window: window, page: 10));
+    expect(frames, 1);
+    await tester.pumpWidget(ExternalRasterPage(window: window, page: 10));
+    expect(frames, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    window.dispose();
+    await session.close();
+  });
+
   testWidgets('thumbnails share the render pump and yield to the reader', (tester) async {
     final reader = _Reader(count: 20);
     final session = ExternalPageSession(reader, request(101));
     await session.pageCount();
     final doc = reader.documents.single;
     final window = ExternalRasterWindow(session);
+    window.show([9]);
+    await tester.pump();
     doc.pending = Completer<ui.Image>();
     window.showThumbnails([1, 2, 3]);
     await tester.pump();
-    expect(doc.renders, [1]);
-    expect(doc.edges, [ExternalRasterWindow.thumbnailEdge]);
+    expect(doc.renders, [9, 1]);
+    expect(doc.edges.last, ExternalRasterWindow.thumbnailEdge);
     window.show([10], maxEdges: {10: 512});
     window.showThumbnails([2, 3]);
     final pending = doc.pending!;
@@ -2160,7 +2662,7 @@ void main() {
     pending.complete(sampleImage());
     await tester.pump();
     await tester.pump();
-    expect(doc.renders, [1, 10, 2, 3]);
+    expect(doc.renders, [9, 1, 10, 2, 3]);
     expect(window.thumbnailFor(1), isNull);
     expect(window.imageFor(10), isNotNull);
     expect(window.retainedThumbnailCount, 2);
