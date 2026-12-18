@@ -77,6 +77,8 @@ final class ExternalDirectPrintSource implements DirectPrintSource {
     required String outputPath,
     required PdfExportCancellationToken cancellation,
   }) async {
+    // An already cancelled export must not acquire a native document.
+    if (cancellation.isCancelled) throw const PdfExportCancelledException();
     final session = _session();
     try {
       await session.withPrintDocument((document) async {
@@ -92,9 +94,14 @@ final class ExternalDirectPrintSource implements DirectPrintSource {
         _validate();
       });
     } finally {
+      // A cancellation never bypasses the real native drain. A failed close
+      // must still reach the registry and leave the reader fail-closed.
       await session.close();
     }
     _validate();
+    // Close itself can be asynchronous; cancellation is still meaningful
+    // until ownership has been released and output may be published.
+    if (cancellation.isCancelled) throw const PdfExportCancelledException();
   }
 }
 

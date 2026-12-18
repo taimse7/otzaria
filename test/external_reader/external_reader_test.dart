@@ -223,8 +223,9 @@ class _RecoveryReader extends _Reader implements ExternalDetachableStorageReader
 
   @override
   Future<ExternalStorageState> selectStorage(
-    String absolutePath, {required bool isDriveRoot},
-  ) => resumeStorage();
+    String absolutePath, {
+    required bool isDriveRoot,
+  }) => resumeStorage();
 
   @override
   Future<ExternalStorageState> clearStorage() =>
@@ -913,6 +914,121 @@ void main() {
     await rejected;
     await released;
     expect(reader.documents.map((doc) => doc.closes), [1, 1, 1]);
+  });
+
+  test('cancelled export does not open an independent document', () async {
+    final reader = _PrintableReader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'print', provider: 'otzar', reader: reader);
+    addTearDown(registry.dispose);
+    final anchor = registry.createSession('print', request(101))!;
+    await anchor.pageCount();
+    addTearDown(anchor.close);
+    final source = ExternalDirectPrintSource(
+      registry: registry, readerId: 'print', request: request(101), anchor: anchor,
+    );
+    final cancellation = PdfExportCancellationToken()..cancel();
+    addTearDown(cancellation.dispose);
+    await expectLater(
+      source.writePdfRange(
+        startPage: 1, endPage: 2, quality: DirectPrintQuality.high,
+        outputPath: 'unused', cancellation: cancellation,
+      ),
+      throwsA(isA<PdfExportCancelledException>()),
+    );
+    expect(reader.documents, hasLength(1));
+    expect(reader.documents.single.closes, 0);
+    expect(anchor.supportsPrinting, isTrue);
+  });
+
+  for (final failClose in [false, true]) {
+    test('cancel during native export drains before returning (close fails: $failClose)', () async {
+      final reader = _PrintableReader();
+      final registry = ExternalPageReaderRegistry()
+        ..register(readerId: 'print', provider: 'otzar', reader: reader);
+      addTearDown(registry.dispose);
+      final anchor = registry.createSession('print', request(101))!;
+      await anchor.pageCount();
+      addTearDown(anchor.close);
+      final source = ExternalDirectPrintSource(
+        registry: registry, readerId: 'print', request: request(101), anchor: anchor,
+      );
+      final cancellation = PdfExportCancellationToken();
+      addTearDown(cancellation.dispose);
+      var finished = false;
+      final work = source.writePdfRange(
+        startPage: 1, endPage: 2, quality: DirectPrintQuality.high,
+        outputPath: 'unused', cancellation: cancellation,
+      ).whenComplete(() {
+        finished = true;
+      });
+      final rejected = expectLater(
+        work,
+        failClose ? throwsStateError : throwsA(isA<PdfExportCancelledException>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(reader.documents, hasLength(2));
+      final exporting = reader.documents.last;
+      await exporting.entered.future;
+      final closeGate = Completer<void>();
+      exporting
+        ..pendingClose = closeGate
+        ..failClose = failClose;
+      cancellation.cancel();
+      expect(exporting.closes, 0);
+      exporting.finish.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(exporting.closes, 1);
+      expect(finished, isFalse);
+      expect(reader.documents.first.closes, 0);
+      closeGate.complete();
+      await rejected;
+      expect(exporting.closes, 1);
+      expect(reader.documents.first.closes, 0);
+      expect(
+        registry.admission('print', 'otzar'),
+        failClose ? ExternalReaderAdmission.closeFailed : ExternalReaderAdmission.available,
+      );
+    });
+  }
+
+  test('cancel while export document closes cannot publish successful output', () async {
+    final reader = _PrintableReader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'print', provider: 'otzar', reader: reader);
+    addTearDown(registry.dispose);
+    final anchor = registry.createSession('print', request(101))!;
+    await anchor.pageCount();
+    addTearDown(anchor.close);
+    final source = ExternalDirectPrintSource(
+      registry: registry, readerId: 'print', request: request(101), anchor: anchor,
+    );
+    final cancellation = PdfExportCancellationToken();
+    addTearDown(cancellation.dispose);
+    var finished = false;
+    final work = source.writePdfRange(
+      startPage: 1, endPage: 2, quality: DirectPrintQuality.high,
+      outputPath: 'unused', cancellation: cancellation,
+    ).whenComplete(() {
+      finished = true;
+    });
+    final rejected = expectLater(work, throwsA(isA<PdfExportCancelledException>()));
+    await Future<void>.delayed(Duration.zero);
+    expect(reader.documents, hasLength(2));
+    final exporting = reader.documents.last;
+    await exporting.entered.future;
+    final closeGate = Completer<void>();
+    exporting.pendingClose = closeGate;
+    exporting.finish.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(exporting.closes, 1);
+    expect(finished, isFalse);
+    cancellation.cancel();
+    closeGate.complete();
+    await rejected;
+    expect(exporting.closes, 1);
+    expect(reader.documents.first.closes, 0);
+    expect(registry.admission('print', 'otzar'), ExternalReaderAdmission.available);
   });
 
   test('print preview rejects invalid initial geometry and drains its independent document', () async {
