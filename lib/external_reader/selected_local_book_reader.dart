@@ -32,7 +32,8 @@ typedef AuthorizedDocumentOpener = Future<ExternalPageDocument> Function(
 
 /// Composes the host storage UI with the existing bounded locator. No private
 /// format implementation, decoding, or JavaScript access lives here.
-final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
+final class SelectedLocalBookReader implements
+    ExternalDetachableStorageReader, ExternalReaderAdmissionSource {
   factory SelectedLocalBookReader({
     required ExternalStoragePreferences preferences,
     required LocalBookAccessPolicy access,
@@ -86,6 +87,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   bool _disposed = false;
   bool _released = false;
   bool _manualReleaseRequested = false;
+  bool _drainFailed = false;
   Completer<void>? _idle;
   Completer<void>? _transition;
   Future<void>? _shutdown;
@@ -103,9 +105,19 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   bool _current(int generation) =>
       !_disposed && generation == _generation;
 
+  @override
+  ExternalReaderAdmission get sessionAdmission {
+    if (_disposed) return ExternalReaderAdmission.unavailable;
+    if (_changing || _suspension != null) return ExternalReaderAdmission.draining;
+    if (_drainFailed || _failedRejectedCloses.isNotEmpty) {
+      return ExternalReaderAdmission.closeFailed;
+    }
+    return ExternalReaderAdmission.available;
+  }
+
   bool _active(int generation) =>
-      _current(generation) && !_changing && !_released && _suspension == null &&
-      _failedRejectedCloses.isEmpty;
+      _current(generation) && !_released &&
+      sessionAdmission == ExternalReaderAdmission.available;
 
   Future<bool> _volumeMatches(String directory) async {
     final source = _volumeSource;
@@ -118,15 +130,29 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
 
   // Both checks remain authoritative and fresh. They are independent,
   // and overlapping identity probes can share work in the platform source.
-  Future<bool> _authorizedVolume(
+  Future<ExternalReaderOpenFailureReason?> _authorizationFailure(
     String directory, ExternalReaderRequest request, int generation,
   ) async {
-    if (!_active(generation)) return false;
+    if (!_active(generation)) {
+      return ExternalReaderOpenFailureReason.selectionChanged;
+    }
     final results = await Future.wait<bool>([
       _access.canRead(directory, request),
       _volumeMatches(directory),
     ]);
-    return _active(generation) && results.every((result) => result);
+    if (!_active(generation)) {
+      return ExternalReaderOpenFailureReason.selectionChanged;
+    }
+    if (!results[1]) return ExternalReaderOpenFailureReason.storageUnavailable;
+    if (!results[0]) return ExternalReaderOpenFailureReason.accessDenied;
+    return null;
+  }
+
+  Future<void> _requireAuthorization(
+    String directory, ExternalReaderRequest request, int generation,
+  ) async {
+    final failure = await _authorizationFailure(directory, request, generation);
+    if (failure != null) throw ExternalReaderOpenFailure(failure);
   }
 
   void _clearLocator() {
@@ -144,6 +170,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
   void _beginTransition() {
     _changing = true;
     _transition = Completer<void>();
+    _onAvailabilityChanged();
   }
 
   void _endTransition() {
@@ -218,13 +245,19 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     await _locator.drain();
     try {
-      await Future.wait<void>([
-        for (final document in _failedRejectedCloses.toList(growable: false))
-          _retryRejectedClose(document),
-      ]);
-    } finally {
-      // Even if a rejected open still owns a handle, drain the viewer sessions.
-      await _releaseDocuments();
+      try {
+        await Future.wait<void>([
+          for (final document in _failedRejectedCloses.toList(growable: false))
+            _retryRejectedClose(document),
+        ]);
+      } finally {
+        // Even if a rejected open still owns a handle, drain the viewer sessions.
+        await _releaseDocuments();
+      }
+      _drainFailed = false;
+    } catch (_) {
+      _drainFailed = true;
+      rethrow;
     }
   }
 
@@ -241,7 +274,11 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     } catch (_) {
       final wasActive = _active(generation);
       _failedRejectedCloses.add(document);
-      if (wasActive) invalidate();
+      if (wasActive) {
+        invalidate();
+      } else if (!_disposed) {
+        _onAvailabilityChanged();
+      }
       rethrow;
     }
   }
@@ -268,8 +305,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
 
   @override
   Future<ExternalStorageState> storageState() async {
-    if (_disposed || _changing || _suspension != null ||
-        _failedRejectedCloses.isNotEmpty) {
+    if (sessionAdmission != ExternalReaderAdmission.available) {
       return _unavailable;
     }
     if (_released) {
@@ -528,7 +564,7 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     }
     _activeChecks++;
     try {
-      if (!await _authorizedVolume(directory, request, generation)) {
+      if (await _authorizationFailure(directory, request, generation) != null) {
         return false;
       }
       final result = await _locator.presence(id);
@@ -546,11 +582,25 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     final generation = _generation;
     final directory = _locator.selectedDirectory;
     final id = _catalogId(request);
-    if (!_active(generation) || directory == null || id == null || id <= 0) {
-      throw StateError('No authorized local book selection');
+    if (id == null || id <= 0) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.invalidIdentity,
+      );
     }
-    if (_activeOpens >= maxConcurrentOpens) {
-      throw StateError('Local reader is busy');
+    if (_released) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.storageReleased,
+      );
+    }
+    if (_changing || _suspension != null || _activeOpens >= maxConcurrentOpens) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.busy,
+      );
+    }
+    if (!_active(generation) || directory == null) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.storageUnavailable,
+      );
     }
     _activeOpens++;
     try {
@@ -567,30 +617,47 @@ final class SelectedLocalBookReader implements ExternalDetachableStorageReader {
     String directory,
     int generation,
   ) async {
-    if (!await _authorizedVolume(directory, request, generation)) {
-      throw StateError('Local book access denied');
+    await _requireAuthorization(directory, request, generation);
+    if (!_active(generation)) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.selectionChanged,
+      );
     }
     final path = await _locator.resolveForOpen(id);
-    if (path == null || !_active(generation)) {
-      throw StateError('Local book unavailable');
+    if (!_active(generation)) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.selectionChanged,
+      );
     }
-    if (!await _authorizedVolume(directory, request, generation)) {
-      throw StateError('Local book access denied');
+    if (path == null) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.bookUnavailable,
+      );
+    }
+    await _requireAuthorization(directory, request, generation);
+    if (!_active(generation)) {
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.selectionChanged,
+      );
     }
     final document = await _openAuthorized(request, path);
     if (!_active(generation)) {
       await _closeRejectedDocument(document, generation);
-      throw StateError('Local selection changed during open');
+      throw ExternalReaderOpenFailure(
+        ExternalReaderOpenFailureReason.selectionChanged,
+      );
     }
+    final ExternalReaderOpenFailureReason? failure;
     try {
-      if (await _authorizedVolume(directory, request, generation)) {
-        return document;
-      }
+      failure = await _authorizationFailure(directory, request, generation);
     } catch (_) {
       await _closeRejectedDocument(document, generation);
       rethrow;
     }
+    if (failure == null && _active(generation)) return document;
     await _closeRejectedDocument(document, generation);
-    throw StateError('Local book access revoked');
+    throw ExternalReaderOpenFailure(
+      failure ?? ExternalReaderOpenFailureReason.selectionChanged,
+    );
   }
 }

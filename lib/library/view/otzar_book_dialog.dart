@@ -232,6 +232,7 @@ class _OtzarBookDialogState extends State<OtzarBookDialog> {
           title: book.title,
           icon: OtzariaIcons.book_24_regular,
           size: wideActions ? AppDialogSize.large : AppDialogSize.medium,
+          maxWidth: wideActions ? 1000.0 : null,
           scrollable: !loading,
           actions: actions,
           child: loading

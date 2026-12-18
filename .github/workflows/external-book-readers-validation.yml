@@ -111,6 +111,8 @@ jobs:
           lib/plugins/services/plugin_extended_validator.dart
           lib/library/view/otzar_book_dialog.dart
           test/plugins/services/external_book_actions_test.dart
+          lib/widgets/dialogs/app_dialog_frame.dart
+          test/widgets/dialogs/app_dialog_frame_test.dart
           test/library/view/external_book_plugin_dialog_test.dart
           test/library/view/library_book_plugin_menu_test.dart
           test/plugins/services/plugin_installer_service_test.dart
@@ -151,6 +153,7 @@ jobs:
           test/plugins/services/external_book_actions_test.dart
           test/plugins/services/context_menu_registry_test.dart
           test/plugins/services/plugin_startup_contributions_service_test.dart
+          test/widgets/dialogs/app_dialog_frame_test.dart
           test/library/view/external_book_plugin_dialog_test.dart
           test/library/view/library_book_plugin_menu_test.dart
           test/plugins/plugin_spec_freshness_test.dart

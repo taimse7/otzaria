@@ -46,11 +46,13 @@ class _Reader implements ExternalStoragePageReader {
 
 class _DetachableReader extends _Reader implements ExternalDetachableStorageReader {
   int releases = 0;
+  bool failRelease = false;
   int resumes = 0;
 
   @override
   Future<ExternalStorageState> releaseStorage() async {
     releases++;
+    if (failRelease) throw StateError('private-drive-path');
     state = (status: ExternalStorageStatus.released, label: null);
     return state;
   }
@@ -79,13 +81,15 @@ void main() {
     WidgetTester tester, {
     required StoragePicker picker,
     String pluginId = owner,
+    String? provider,
     bool authorized = true,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: ExternalReaderStorageSettings(
           pluginId: pluginId,
-          registryForTesting: registry,
+          provider: provider,
+          registry: registry,
           pickerForTesting: picker,
           authorizeForTesting: (_) async => authorized,
         ),
@@ -137,6 +141,40 @@ void main() {
     expect(detachable.resumes, 1);
     expect(detachable.selections, isEmpty);
     expect(find.text('הכונן זוהה בהצלחה'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets('recovery settings are scoped to one provider', (tester) async {
+    final other = _Reader();
+    registry.register(readerId: owner, provider: 'hebrewbooks', reader: other);
+    await show(tester, provider: 'otzar', picker: (_, {required isDriveRoot}) async => '/drive');
+    expect(find.text('אחסון ספרים מקומי (otzar)'), findsOneWidget);
+    expect(find.text('אחסון ספרים מקומי (hebrewbooks)'), findsNothing);
+    await tester.tap(find.text('בחר כונן'));
+    await tester.pumpAndSettle();
+    expect(reader.selections, [('/drive', true)]);
+    expect(other.selections, isEmpty);
+    await finish(tester);
+  });
+
+  testWidgets('failed native release stays visible without exposing error text', (tester) async {
+    registry.unregister(readerId: owner, provider: 'otzar', reader: reader);
+    final detachable = _DetachableReader()
+      ..state = (status: ExternalStorageStatus.ready, label: null)
+      ..failRelease = true;
+    registry.register(readerId: owner, provider: 'otzar', reader: detachable);
+    await show(tester, picker: (_, {required isDriveRoot}) async => null);
+    await tester.tap(find.text('שחרר כונן'));
+    await tester.pumpAndSettle();
+    expect(find.text('לא ניתן לבצע את פעולת הכונן'), findsOneWidget);
+    expect(find.textContaining('private-drive-path'), findsNothing);
+    expect(find.text('כעת אפשר לבקש הוצאה בטוחה במערכת ההפעלה.'), findsNothing);
+    expect(tester.takeException(), isNull);
+    detachable.failRelease = false;
+    await tester.tap(find.text('שחרר כונן'));
+    await tester.pumpAndSettle();
+    expect(detachable.releases, 2);
+    expect(find.text('הכונן שוחרר על ידי אוצריא'), findsOneWidget);
     await finish(tester);
   });
 

@@ -120,6 +120,10 @@ ExternalReaderRequest request(int id) => ExternalReaderRequest(
   title: 'Synthetic book $id',
 );
 
+Matcher failsWith(ExternalReaderOpenFailureReason reason) => throwsA(
+  isA<ExternalReaderOpenFailure>().having((error) => error.reason, 'reason', reason),
+);
+
 void main() {
   late Directory root;
   late Directory books;
@@ -222,7 +226,7 @@ void main() {
     final document = await reader.open(request(123));
     expect(opened, [await file.resolveSymbolicLinks()]);
     await document.close();
-    expect(changes, 1);
+    expect(changes, 2);
     expect((await reader.clearStorage()).status, ExternalStorageStatus.unconfigured);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
   });
@@ -242,10 +246,12 @@ void main() {
     await reader.selectStorage(books.path, isDriveRoot: false);
     expect(await reader.isLocallyAvailable(request(123)), isTrue);
     policy.allowed = false;
-    await expectLater(reader.open(request(123)), throwsStateError);
+    await expectLater(reader.open(request(123)),
+        failsWith(ExternalReaderOpenFailureReason.accessDenied));
     policy.allowed = true;
     await file.delete();
-    await expectLater(reader.open(request(123)), throwsStateError);
+    await expectLater(reader.open(request(123)),
+        failsWith(ExternalReaderOpenFailureReason.bookUnavailable));
     expect(opened, isEmpty);
   });
 
@@ -264,7 +270,8 @@ void main() {
     pendingOpen = Completer<_Document>();
     startedOpen = Completer<void>();
     final work = reader.open(request(123));
-    final rejected = expectLater(work, throwsStateError);
+    final rejected = expectLater(work,
+        failsWith(ExternalReaderOpenFailureReason.selectionChanged));
     await startedOpen!.future;
     reader.invalidate();
     final document = _Document();
@@ -323,7 +330,8 @@ void main() {
       request(0),
     ]) {
       expect(await reader.isLocallyAvailable(invalid), isFalse);
-      await expectLater(reader.open(invalid), throwsStateError);
+      await expectLater(reader.open(invalid),
+          failsWith(ExternalReaderOpenFailureReason.invalidIdentity));
     }
     expect(policy.readChecks, 0);
     expect(opened, isEmpty);
@@ -350,7 +358,8 @@ void main() {
     final first = reader.open(request(123));
     final second = reader.open(request(123));
     await twoOpened!.future;
-    await expectLater(reader.open(request(123)), throwsStateError);
+    await expectLater(reader.open(request(123)),
+        failsWith(ExternalReaderOpenFailureReason.busy));
     expect(opened, hasLength(SelectedLocalBookReader.maxConcurrentOpens));
     openGate!.complete();
     for (final document in await Future.wait([first, second])) {
@@ -395,7 +404,8 @@ void main() {
     volumes.mounts
       ..clear()
       ..add((identity: 'volume-B', root: moved.path));
-    await expectLater(reader.open(request(123)), throwsStateError);
+    await expectLater(reader.open(request(123)),
+        failsWith(ExternalReaderOpenFailureReason.storageUnavailable));
     expect(opened, hasLength(1));
   });
 
@@ -453,6 +463,7 @@ void main() {
     await startedOpen!.future;
     releaseGate = Completer<void>();
     final releasing = reader.releaseStorage();
+    expect(reader.sessionAdmission, ExternalReaderAdmission.draining);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
     await expectLater(reader.open(request(123)), throwsStateError);
     expect(releases, before);
@@ -462,10 +473,13 @@ void main() {
     expect(document.closes, 1);
     releaseGate!.complete();
     expect((await releasing).status, ExternalStorageStatus.released);
+    expect(reader.sessionAdmission, ExternalReaderAdmission.available);
     expect(releases, before + 1);
     expect(repository.saved, saved);
     expect((await reader.storageState()).status, ExternalStorageStatus.released);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
+    await expectLater(reader.open(request(123)),
+        failsWith(ExternalReaderOpenFailureReason.storageReleased));
     policy.restorePath = root.path;
     expect((await reader.restoreStorageIfNeeded()).status, ExternalStorageStatus.released);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
@@ -505,6 +519,7 @@ void main() {
     final saved = repository.saved;
     releaseFails = true;
     await expectLater(reader.releaseStorage(), throwsA(isA<FileSystemException>()));
+    expect(reader.sessionAdmission, ExternalReaderAdmission.closeFailed);
     expect((await reader.storageState()).status, ExternalStorageStatus.unavailable);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
     expect(repository.saved, saved);
@@ -513,6 +528,7 @@ void main() {
     expect((await reader.restoreStorageIfNeeded()).status, ExternalStorageStatus.unavailable);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
     expect((await reader.releaseStorage()).status, ExternalStorageStatus.released);
+    expect(reader.sessionAdmission, ExternalReaderAdmission.available);
   });
 
   test('release retries rejected open and never reports a failed close as safe', () async {
@@ -565,6 +581,7 @@ void main() {
     policy.allowed = true;
 
     expect((await reader.storageState()).status, ExternalStorageStatus.unavailable);
+    expect(reader.sessionAdmission, ExternalReaderAdmission.closeFailed);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
     await expectLater(reader.open(request(123)), throwsStateError);
     expect(opened, hasLength(1));
@@ -572,6 +589,7 @@ void main() {
     policy.restorePath = root.path;
     expect((await reader.resumeStorage()).status, ExternalStorageStatus.ready);
     expect(document.closes, 2);
+    expect(reader.sessionAdmission, ExternalReaderAdmission.available);
     expect(await reader.isLocallyAvailable(request(123)), isTrue);
   });
 
@@ -579,7 +597,7 @@ void main() {
     await reader.selectStorage(root.path, isDriveRoot: true);
     await books.delete(recursive: true);
     expect((await reader.storageState()).status, ExternalStorageStatus.unavailable);
-    expect(changes, 2);
+    expect(changes, 3);
     expect(await reader.isLocallyAvailable(request(123)), isFalse);
   });
 }

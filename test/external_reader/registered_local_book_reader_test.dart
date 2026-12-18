@@ -115,6 +115,7 @@ void main() {
   late List<_Document> documents;
   late List<RegisteredLocalBookReader> owners;
   Completer<void>? drainGate;
+  Completer<void>? drainEntered;
   bool failDrain = false;
 
   Future<RegisteredLocalBookReader> attach() async {
@@ -133,6 +134,8 @@ void main() {
         return document;
       },
       releaseOtherResources: () async {
+        final started = drainEntered;
+        if (started != null && !started.isCompleted) started.complete();
         final gate = drainGate;
         if (gate != null) {
           await gate.future;
@@ -160,6 +163,7 @@ void main() {
     documents = [];
     owners = [];
     drainGate = null;
+    drainEntered = null;
     failDrain = false;
   });
 
@@ -248,6 +252,42 @@ void main() {
     expect((await detachable.resumeStorage()).status, ExternalStorageStatus.ready);
   });
 
+  test('host resource drain gates every window until explicit recovery', () async {
+    final owner = await attach();
+    await storage().selectStorage(root, isDriveRoot: true);
+    final detachable = storage() as ExternalDetachableStorageReader;
+    final states = <ExternalReaderAdmission>[];
+    void observe() => states.add(registry.admission(pluginId, provider));
+    registry.addListener(observe);
+    addTearDown(() => registry.removeListener(observe));
+    final gate = Completer<void>();
+    drainGate = gate;
+    drainEntered = Completer<void>();
+    final releasing = detachable.releaseStorage();
+    expect(states.first, ExternalReaderAdmission.draining);
+    expect(registry.createSession(pluginId, request), isNull);
+    // The viewer drain has no sessions, but a separate native handle is pending.
+    await drainEntered!.future;
+    expect(registry.admission(pluginId, provider), ExternalReaderAdmission.draining);
+    expect(registry.createSession(pluginId, request), isNull);
+    failDrain = true;
+    final failed = expectLater(releasing, throwsStateError);
+    gate.complete();
+    await failed;
+    expect(states.last, ExternalReaderAdmission.closeFailed);
+    expect(registry.createSession(pluginId, request), isNull);
+    expect((await owner.storageConnected()).status, ExternalStorageStatus.unavailable);
+    expect(registry.createSession(pluginId, request), isNull);
+    failDrain = false;
+    drainGate = null;
+    drainEntered = null;
+    expect((await detachable.resumeStorage()).status, ExternalStorageStatus.ready);
+    expect(states.last, ExternalReaderAdmission.available);
+    final session = registry.createSession(pluginId, request)!;
+    await session.pageCount();
+    await session.close();
+  });
+
   test('unexpected removal drains sessions and preserves the default volume', () async {
     final owner = await attach();
     await storage().selectStorage(root, isDriveRoot: true);
@@ -257,6 +297,8 @@ void main() {
     final gate = Completer<void>();
     documents.single.gate = gate;
     final disconnecting = owner.storageDisconnected();
+    expect(registry.admission(pluginId, provider), ExternalReaderAdmission.draining);
+    expect(registry.createSession(pluginId, request), isNull);
     expect(await registry.isLocallyAvailable(pluginId, request), isFalse);
     expect((await owner.storageConnected()).status, ExternalStorageStatus.unavailable);
     expect(owner.storageDisconnected(), same(disconnecting));

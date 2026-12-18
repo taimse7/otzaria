@@ -74,6 +74,24 @@ abstract interface class ExternalPageReader {
   Future<ExternalPageDocument> open(ExternalReaderRequest request);
 }
 
+/// Stable, path-free failure categories from trusted host adapters.
+enum ExternalReaderOpenFailureReason {
+  storageUnavailable,
+  storageReleased,
+  accessDenied,
+  bookUnavailable,
+  invalidIdentity,
+  busy,
+  selectionChanged,
+}
+
+/// Preserve the StateError contract for callers of the existing adapter.
+final class ExternalReaderOpenFailure extends StateError {
+  ExternalReaderOpenFailure(this.reason) : super(reason.name);
+
+  final ExternalReaderOpenFailureReason reason;
+}
+
 /// Optional capability for trusted host readers backed by local storage.
 /// Availability is a UI hint only, never a grant or a successful open.
 /// Implementations must check the current configuration and authorization,
@@ -143,6 +161,16 @@ abstract interface class ExternalLazyPageDocument implements ExternalPageDocumen
   Future<ui.Size> measurePage(int pageNumber);
 }
 
+/// Admission state for a reader registration, not storage authorization.
+enum ExternalReaderAdmission { available, unavailable, draining, closeFailed }
+
+/// Optional synchronous host lifecycle capability. This gate covers work
+/// outside viewer sessions, including selection changes and rejected opens.
+/// Notify the registry when admission changes. It never grants book access.
+abstract interface class ExternalReaderAdmissionSource implements ExternalPageReader {
+  ExternalReaderAdmission get sessionAdmission;
+}
+
 /// Host-only registration. A restored tab does not install or authorize a reader.
 class ExternalPageReaderRegistry extends ChangeNotifier {
   ExternalPageReaderRegistry();
@@ -158,10 +186,29 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
   final _releases = <(String, String), Future<void>>{};
   final _retirements = <(String, String), Future<void>>{};
 
+  final _failedRetirements = <(String, String)>{};
+
+  ExternalReaderAdmission admission(String readerId, String provider) {
+    final key = (readerId, provider);
+    if (_releases.containsKey(key)) return ExternalReaderAdmission.draining;
+    if (_failedRetirements.contains(key) ||
+        (_sessions[key]?.any((session) => session._closeFailed) ?? false)) {
+      return ExternalReaderAdmission.closeFailed;
+    }
+    if (_retirements.containsKey(key)) return ExternalReaderAdmission.draining;
+    final reader = _readers[key]?.reader;
+    if (reader == null) return ExternalReaderAdmission.unavailable;
+    if (reader is ExternalReaderAdmissionSource) return reader.sessionAdmission;
+    return ExternalReaderAdmission.available;
+  }
+
   bool _isBlocked((String, String) key) =>
-      _releases.containsKey(key) ||
-      _retirements.containsKey(key) ||
-      (_sessions[key]?.any((session) => session._closeFailed) ?? false);
+      admission(key.$1, key.$2) != ExternalReaderAdmission.available;
+
+  // Async drain/close completion can outlive a consumer of the registry.
+  void _notifyAdmissionChanged() {
+    if (hasListeners) notifyListeners();
+  }
 
   void register({
     required String readerId,
@@ -224,7 +271,10 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
       _retirements.remove(key);
       completion.complete();
     } catch (error, stack) {
+      _failedRetirements.add(key);
       completion.completeError(error, stack);
+    } finally {
+      _notifyAdmissionChanged();
     }
   }
 
@@ -308,6 +358,7 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
           _sessions.remove(key);
         }
       },
+      _notifyAdmissionChanged,
     );
     (_sessions[key] ??= <ExternalPageSession>{}).add(session);
     return session;
@@ -356,6 +407,7 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
       completion.completeError(error, stack);
     } finally {
       _releases.remove(key);
+      _notifyAdmissionChanged();
     }
   }
 }
@@ -364,15 +416,20 @@ class ExternalPageReaderRegistry extends ChangeNotifier {
 /// conversion. Only one render can be in flight; closing waits for that render
 /// and disposes any result that has not been delivered.
 class ExternalPageSession {
-  ExternalPageSession(this._reader, this.request) : _onClosed = null;
+  ExternalPageSession(this._reader, this.request)
+      : _onClosed = null,
+        _onCloseFailed = null;
 
-  ExternalPageSession._tracked(this._reader, this.request, this._onClosed);
+  ExternalPageSession._tracked(
+    this._reader, this.request, this._onClosed, this._onCloseFailed,
+  );
 
   static const int maxRasterEdge = 2048;
   static const int maxPageCount = 100000;
   final ExternalPageReader _reader;
   final ExternalReaderRequest request;
   final void Function(ExternalPageSession)? _onClosed;
+  final VoidCallback? _onCloseFailed;
   Future<ExternalPageDocument>? _opening;
   int? _pageCount;
   Future<ui.Image>? _rendering;
@@ -532,6 +589,7 @@ class ExternalPageSession {
       _onClosed?.call(this);
     }, onError: (Object error, StackTrace stack) {
       _closeFailed = true;
+      _onCloseFailed?.call();
       Error.throwWithStackTrace(error, stack);
     });
   }

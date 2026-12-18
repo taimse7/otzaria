@@ -14,10 +14,12 @@ import 'package:otzaria/book_common/view/book_source_dialog.dart';
 import 'package:otzaria/core/messages/notes_messages.dart';
 import 'package:otzaria/core/ui_snack.dart';
 import 'package:otzaria/services/book_details_service.dart';
+import 'package:otzaria/widgets/dialogs/app_dialog_frame.dart';
 import 'package:otzaria/widgets/dialogs/dialog_teardown.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:otzaria/theme/app_density.dart';
 import 'package:otzaria/theme/app_surfaces.dart';
+import 'package:otzaria/theme/app_tokens.dart';
 import 'package:otzaria/widgets/feedback/loading_indicator.dart';
 import 'package:otzaria/widgets/misc/app_selection_area.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
@@ -31,6 +33,7 @@ import 'package:otzaria/widgets/navigation/reader_page_number_field.dart';
 import 'package:otzaria/widgets/navigation/responsive_action_bar.dart';
 import 'package:otzaria/pdf_book/view/pdf_zoom_bar.dart';
 import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/external_reader/external_reader_storage_settings.dart';
 import 'package:otzaria/external_reader/external_direct_print_source.dart';
 import 'package:otzaria/printing/reader_print_delegate.dart';
 import 'package:otzaria/printing/view/printing_screen.dart';
@@ -64,8 +67,12 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   ExternalPageReaderRegistry get _registry =>
       widget.registry ?? ExternalPageReaderRegistry.instance;
   ExternalPageSession? _session;
-  bool _releaseUpdateScheduled = false;
+  ExternalPageSession? _closingFailedOpen;
+  bool _registryUpdateScheduled = false;
+  static const _releasedMessage =
+      'הקריאה הופסקה. אפשר לפתוח שוב לאחר חיבור הכונן.';
   bool _printOpen = false;
+  bool _storageSettingsOpen = false;
   late final Future<void> Function() _printAction = _print;
   final _readerFocus = FocusNode(debugLabel: 'external reader');
   ExternalRasterWindow? _window;
@@ -159,16 +166,34 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
     }
   }
 
+  ExternalReaderAdmission get _admission => _registry.admission(
+    widget.tab.readerId, widget.tab.request.provider,
+  );
+
+  bool get _canRetry => _active && !_busy && _session == null &&
+      _admission == ExternalReaderAdmission.available;
+
+  String get _displayError => switch (_admission) {
+    ExternalReaderAdmission.draining => 'ממתין לסיום שחרור משאבי הספר',
+    ExternalReaderAdmission.closeFailed => 'לא ניתן לשחרר את משאבי הספר בבטחה',
+    ExternalReaderAdmission.unavailable => 'קורא הספר אינו זמין',
+    ExternalReaderAdmission.available => _error!,
+  };
+
   void _registryChanged() {
-    if (!mounted || _releaseUpdateScheduled || _session?.isClosed != true) {
+    if (!mounted || _registryUpdateScheduled ||
+        (_session != null && identical(_session, _closingFailedOpen)) ||
+        (_session?.isClosed != true && _error == null)) {
       return;
     }
     final released = _session;
-    _releaseUpdateScheduled = true;
+    _registryUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _releaseUpdateScheduled = false;
-      if (!mounted || !identical(_session, released) ||
-          released?.isClosed != true) {
+      _registryUpdateScheduled = false;
+      if (!mounted || !identical(_session, released)) return;
+      if (released?.isClosed != true) {
+        // An errored tab remains idle; update admission without auto-opening.
+        if (_error != null) setState(() {});
         return;
       }
       final window = _window;
@@ -179,7 +204,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
         _window = null;
         _sizes = null;
         _busy = false;
-        _error = 'הקריאה הופסקה. אפשר לפתוח שוב לאחר חיבור הכונן.';
+        _error = _releasedMessage;
       });
       // Dispose old rasters after descendants detach from the window.
       WidgetsBinding.instance.addPostFrameCallback((_) => window?.dispose());
@@ -188,14 +213,67 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
   }
 
   void _retry() {
-    if (!_active || _busy || _session != null) {
-      return;
-    }
+    if (!_canRetry) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     unawaited(_start());
+  }
+
+  bool get _hasStorageSettings => _registry.storageReader(
+    widget.tab.readerId, widget.tab.request.provider,
+  ) != null;
+
+  Future<void> _showStorageSettings() async {
+    if (!_active || _busy || _storageSettingsOpen || !_hasStorageSettings ||
+        _admission == ExternalReaderAdmission.draining) {
+      return;
+    }
+    final registry = _registry;
+    final tab = widget.tab;
+    _storageSettingsOpen = true;
+    try {
+      await showDialogUntilTornDown<void>(
+        context: context,
+        builder: (_) => AppDialogFrame(
+          title: 'הגדרות כונן',
+          icon: FluentIcons.storage_24_regular,
+          scrollable: true,
+          child: ExternalReaderStorageSettings(
+            pluginId: tab.readerId,
+            provider: tab.request.provider,
+            registry: registry,
+          ),
+        ),
+      );
+    } finally {
+      _storageSettingsOpen = false;
+    }
+  }
+
+  String _openErrorMessage(Object error) {
+    if (error is ExternalReaderOpenFailure) {
+      return switch (error.reason) {
+        ExternalReaderOpenFailureReason.storageUnavailable =>
+          'הכונן אינו זמין. יש לחבר או לבחור אותו בהגדרות.',
+        ExternalReaderOpenFailureReason.storageReleased =>
+          'הכונן שוחרר. יש לחבר אותו מחדש בהגדרות.',
+        ExternalReaderOpenFailureReason.accessDenied =>
+          'אין הרשאה לקרוא את הספר במיקום שנבחר.',
+        ExternalReaderOpenFailureReason.bookUnavailable =>
+          'הספר לא נמצא או אינו נגיש בכונן שנבחר.',
+        ExternalReaderOpenFailureReason.invalidIdentity =>
+          'זהות הספר אינה תקינה.',
+        ExternalReaderOpenFailureReason.busy =>
+          'הקורא עסוק. אפשר לנסות שוב לאחר סיום הפעולה.',
+        ExternalReaderOpenFailureReason.selectionChanged =>
+          'החיבור לכונן השתנה במהלך הפתיחה. אפשר לנסות שוב.',
+      };
+    }
+    return error is FormatException
+        ? 'מבנה הספר אינו תקין או אינו נתמך'
+        : 'לא ניתן לפתוח את הספר';
   }
 
   Future<void> _start() async {
@@ -206,7 +284,7 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
     if (session == null) {
       setState(() {
         _busy = false;
-        _error = 'קורא הספר אינו זמין';
+        _error = 'אפשר לנסות לפתוח את הספר מחדש.';
       });
       return;
     }
@@ -240,19 +318,19 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
       if (session.supportsPrinting) ReaderPrintDelegate.register(widget.tab, _printAction);
       _requestSpread();
     } catch (error) {
-      var message = error is FormatException
-          ? 'מבנה הספר אינו תקין או אינו נתמך'
-          : 'לא ניתן לפתוח את הספר';
-      // Retrying before the failed open has drained can overlap native handles.
+      var message = session.isClosed ? _releasedMessage : _openErrorMessage(error);
+      // This screen owns its failed-open close. An unrelated registry update
+      // must not clear the session or enable retry before that close finishes.
+      _closingFailedOpen = session;
       try {
         await session.close();
       } catch (closeError) {
         debugPrint('External reader close failed: ${closeError.runtimeType}');
         message = 'לא ניתן לשחרר את משאבי הספר בבטחה';
+      } finally {
+        if (identical(_closingFailedOpen, session)) _closingFailedOpen = null;
       }
-      if (!mounted || !identical(_session, session) || _releaseUpdateScheduled) {
-        return;
-      }
+      if (!mounted || !identical(_session, session)) return;
       setState(() {
         _session = null;
         _busy = false;
@@ -842,15 +920,25 @@ class _ExternalReaderScreenState extends State<ExternalReaderScreen>
                 ? const LoadingIndicator()
                 : _error != null
                 ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_error!, textAlign: TextAlign.center),
-                        TextButton(
-                          onPressed: _active ? _retry : null,
-                          child: const Text('נסה לפתוח שוב'),
-                        ),
-                      ],
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(AppTokens.spaceMD),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_displayError, textAlign: TextAlign.center),
+                          TextButton(
+                            onPressed: _canRetry ? _retry : null,
+                            child: const Text('נסה לפתוח שוב'),
+                          ),
+                          if (_hasStorageSettings)
+                            TextButton(
+                              onPressed: _active &&
+                                  _admission != ExternalReaderAdmission.draining
+                                  ? _showStorageSettings : null,
+                              child: const Text('הגדרות כונן'),
+                            ),
+                        ],
+                      ),
                     ),
                   )
                 : NavSidePanel(

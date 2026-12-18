@@ -512,8 +512,9 @@ void main() {
     Future<Size> surfaceOf(
       WidgetTester tester,
       Size window,
-      AppDialogSize size,
-    ) async {
+      AppDialogSize size, {
+      double? maxWidth,
+    }) async {
       tester.view.physicalSize = window;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -525,6 +526,7 @@ void main() {
               title: 'חיפוש בספרייה',
               icon: FluentIcons.search_24_regular,
               size: size,
+              maxWidth: maxWidth,
               surfaceKey: surface,
               child: const SizedBox(height: 800),
             ),
@@ -571,6 +573,23 @@ void main() {
       );
       expect(size.width, AppDialogSize.medium.width);
       expect(size.height, lessThan(390));
+    });
+
+    testWidgets('floating width override respects the window bounds', (tester) async {
+      final wide = await surfaceOf(
+        tester, const Size(1100, 760), AppDialogSize.large, maxWidth: 1000,
+      );
+      expect(wide.width, 1000);
+      expect(wide.height, lessThan(760));
+      final narrow = await surfaceOf(
+        tester, const Size(800, 600), AppDialogSize.large, maxWidth: 1000,
+      );
+      expect(narrow.width, lessThanOrEqualTo(800 - AppDialogSize.inset.horizontal));
+      expect(narrow.height, lessThan(600));
+      final short = await surfaceOf(
+        tester, const Size(844, 390), AppDialogSize.large, maxWidth: 1000,
+      );
+      expect(short, const Size(844, 390));
     });
 
     testWidgets('1024×600 (לא נמוך): large נשאר צף', (tester) async {

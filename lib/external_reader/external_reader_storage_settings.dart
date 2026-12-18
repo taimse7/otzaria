@@ -18,14 +18,17 @@ class ExternalReaderStorageSettings extends StatelessWidget {
   const ExternalReaderStorageSettings({
     super.key,
     required this.pluginId,
-    this.registryForTesting,
+    this.provider,
+    this.registry,
     this.pickerForTesting,
     this.authorizeForTesting,
   });
 
   final String pluginId;
-  @visibleForTesting
-  final ExternalPageReaderRegistry? registryForTesting;
+
+  /// Restrict a recovery dialog to the reader/provider of the failed tab.
+  final String? provider;
+  final ExternalPageReaderRegistry? registry;
   @visibleForTesting
   final StoragePicker? pickerForTesting;
   @visibleForTesting
@@ -33,28 +36,32 @@ class ExternalReaderStorageSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!Platform.isWindows && !Platform.isMacOS && registryForTesting == null) {
+    if (!Platform.isWindows && !Platform.isMacOS && this.registry == null) {
       return const SizedBox.shrink();
     }
-    final registry = registryForTesting ?? ExternalPageReaderRegistry.instance;
+    final registry = this.registry ?? ExternalPageReaderRegistry.instance;
     return ListenableBuilder(
       listenable: registry,
       builder: (context, _) => Column(
         children: [
+          if (provider case final scopedProvider?)
+            if (registry.storageReader(pluginId, scopedProvider) == null)
+              const Text('קורא הספר אינו זמין'),
           for (final provider in registry.storageProviders(pluginId))
-            if (registry.storageReader(pluginId, provider) case final reader?)
-              Padding(
-                key: ValueKey((provider, reader)),
-                padding: const EdgeInsets.only(top: AppTokens.spaceMD),
-                child: _StorageCard(
-                  reader: reader,
-                  provider: provider,
-                  pluginId: pluginId,
-                  registry: registry,
-                  picker: pickerForTesting ?? _pick,
-                  authorize: authorizeForTesting ?? verifySaferModePassword,
+            if (this.provider == null || this.provider == provider)
+              if (registry.storageReader(pluginId, provider) case final reader?)
+                Padding(
+                  key: ValueKey((provider, reader)),
+                  padding: const EdgeInsets.only(top: AppTokens.spaceMD),
+                  child: _StorageCard(
+                    reader: reader,
+                    provider: provider,
+                    pluginId: pluginId,
+                    registry: registry,
+                    picker: pickerForTesting ?? _pick,
+                    authorize: authorizeForTesting ?? verifySaferModePassword,
+                  ),
                 ),
-              ),
         ],
       ),
     );
@@ -106,6 +113,12 @@ class _StorageCardState extends State<_StorageCard> {
     widget.reader,
   );
 
+  ExternalReaderAdmission get _admission =>
+      widget.registry.admission(widget.pluginId, widget.provider);
+
+  bool get _canAct => !_busy && _current &&
+      _admission != ExternalReaderAdmission.draining;
+
   @override
   void initState() {
     super.initState();
@@ -140,7 +153,9 @@ class _StorageCardState extends State<_StorageCard> {
       final result = await action();
       if (!_current || result == null) return;
       setState(() => _state = result);
-    } on Exception {
+    } catch (error) {
+      // Host close failures may be StateError as well as platform exceptions.
+      debugPrint('External storage operation failed: ${error.runtimeType}');
       if (!_current) return;
       setState(() {
         _state = null;
@@ -151,7 +166,8 @@ class _StorageCardState extends State<_StorageCard> {
         setState(() => _busy = false);
         if (_refreshPending) {
           _refreshPending = false;
-          await _refresh();
+          // Keep a failure visible until an explicit retry or a new notification.
+          if (!_failed) await _refresh();
         }
       }
     }
@@ -161,15 +177,17 @@ class _StorageCardState extends State<_StorageCard> {
       widget.registry.storageRevision(widget.pluginId, widget.provider);
 
   Future<void> _choose({required bool isDriveRoot}) async {
-    if (_busy || !_current) return;
+    if (!_canAct) return;
     final revision = _revision;
+    final route = ModalRoute.of(context);
     await _run(() async {
       if (!await widget.authorize(context) || !mounted || !_current ||
-          !identical(revision, _revision)) {
+          route?.isCurrent == false || !identical(revision, _revision)) {
         return null;
       }
       final path = await widget.picker(context, isDriveRoot: isDriveRoot);
-      if (!_current || path == null || !identical(revision, _revision)) {
+      if (!_current || path == null || route?.isCurrent == false ||
+          !identical(revision, _revision)) {
         return null;
       }
       return widget.reader.selectStorage(path, isDriveRoot: isDriveRoot);
@@ -177,25 +195,34 @@ class _StorageCardState extends State<_StorageCard> {
   }
 
   Future<void> _clear() async {
-    if (_busy || !_current) return;
+    if (!_canAct) return;
     final revision = _revision;
+    final route = ModalRoute.of(context);
     await _run(() async {
       if (!await widget.authorize(context) || !_current ||
-          !identical(revision, _revision)) {
+          route?.isCurrent == false || !identical(revision, _revision)) {
         return null;
       }
       return widget.reader.clearStorage();
     });
   }
 
+  Future<void> _change(Future<ExternalStorageState> Function() action) async {
+    if (_canAct) await _run(action);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final status = switch (_state?.status) {
-      ExternalStorageStatus.ready => 'הכונן זוהה בהצלחה',
-      ExternalStorageStatus.unavailable => 'תיקיית הספרים אינה זמינה',
-      ExternalStorageStatus.unconfigured => 'לא נבחר כונן',
-      ExternalStorageStatus.released => 'הכונן שוחרר על ידי אוצריא',
-      null => _failed ? 'לא ניתן לבדוק את הכונן' : 'בודק כונן...',
+    final status = switch (_admission) {
+      ExternalReaderAdmission.draining => 'ממתין לסיום שחרור משאבי הספרים',
+      ExternalReaderAdmission.closeFailed => 'לא ניתן לשחרר את משאבי הספרים בבטחה',
+      _ => switch (_state?.status) {
+        ExternalStorageStatus.ready => 'הכונן זוהה בהצלחה',
+        ExternalStorageStatus.unavailable => 'תיקיית הספרים אינה זמינה',
+        ExternalStorageStatus.unconfigured => 'לא נבחר כונן',
+        ExternalStorageStatus.released => 'הכונן שוחרר על ידי אוצריא',
+        null => _failed ? 'לא ניתן לבצע את פעולת הכונן' : 'בודק כונן...',
+      },
     };
     return SettingsCard(
       title: 'אחסון ספרים מקומי (${widget.provider})',
@@ -208,7 +235,8 @@ class _StorageCardState extends State<_StorageCard> {
             children: [
               Row(
                 children: [
-                  if (_state?.status == ExternalStorageStatus.ready) ...[
+                  if (_admission == ExternalReaderAdmission.available &&
+                      _state?.status == ExternalStorageStatus.ready) ...[
                     const Icon(Icons.check_circle_outline),
                     const SizedBox(width: AppTokens.spaceSM),
                   ],
@@ -217,7 +245,8 @@ class _StorageCardState extends State<_StorageCard> {
               ),
               if (_state?.label case final label?)
                 Text(label, textDirection: TextDirection.ltr),
-              if (_state?.status == ExternalStorageStatus.released)
+              if (_admission == ExternalReaderAdmission.available &&
+                  _state?.status == ExternalStorageStatus.released)
                 const Text('כעת אפשר לבקש הוצאה בטוחה במערכת ההפעלה.'),
               if (_busy) const LinearProgressIndicator(),
               const SizedBox(height: AppTokens.spaceSM),
@@ -227,34 +256,34 @@ class _StorageCardState extends State<_StorageCard> {
                 children: [
                   ActionButton.recommended(
                     text: 'בחר כונן',
-                    onPressed: _busy ? null : () => _choose(isDriveRoot: true),
+                    onPressed: _canAct ? () => _choose(isDriveRoot: true) : null,
                   ),
                   ActionButton.neutral(
                     text: 'בחר תיקייה',
-                    onPressed: _busy ? null : () => _choose(isDriveRoot: false),
+                    onPressed: _canAct ? () => _choose(isDriveRoot: false) : null,
                   ),
                   ActionButton.neutral(
                     text: 'בדוק שוב',
-                    onPressed: _busy ? null : _refresh,
+                    onPressed: _canAct ? _refresh : null,
                   ),
                   if (widget.reader case final ExternalDetachableStorageReader detachable) ...[
                     if (_state?.status != ExternalStorageStatus.unconfigured &&
                         _state?.status != ExternalStorageStatus.released)
                       ActionButton.neutral(
                         text: 'שחרר כונן',
-                        onPressed: _busy ? null : () => _run(detachable.releaseStorage),
+                        onPressed: _canAct ? () => _change(detachable.releaseStorage) : null,
                       ),
                     if (_state?.status != ExternalStorageStatus.ready &&
                         _state?.status != ExternalStorageStatus.unconfigured)
                       ActionButton.neutral(
                         text: 'חבר כונן שמור',
-                        onPressed: _busy ? null : () => _run(detachable.resumeStorage),
+                        onPressed: _canAct ? () => _change(detachable.resumeStorage) : null,
                       ),
                   ],
                   ActionButton.neutral(
                     text: 'הסר בחירה',
-                    onPressed: _busy || _state?.status == ExternalStorageStatus.unconfigured
-                        ? null : _clear,
+                    onPressed: _canAct && _state?.status != ExternalStorageStatus.unconfigured
+                        ? _clear : null,
                   ),
                 ],
               ),

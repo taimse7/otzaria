@@ -66,6 +66,7 @@ class AppDialogFrame extends StatelessWidget {
     required this.child,
     this.titleMaxLines,
     this.size = AppDialogSize.medium,
+    this.maxWidth,
     this.subtitle,
     this.subtitleMaxLines,
     this.leading,
@@ -88,7 +89,8 @@ class AppDialogFrame extends StatelessWidget {
     this.handleEnterKey = true,
     this.dismissResult,
     this.surfaceKey,
-  }) : assert(isDirty == null || onDismissRequest == null),
+  }) : assert(maxWidth == null || maxWidth > 0),
+       assert(isDirty == null || onDismissRequest == null),
        assert(isDirty == null || confirmDiscard != null);
 
   final String title;
@@ -101,6 +103,11 @@ class AppDialogFrame extends StatelessWidget {
   final int? titleMaxLines;
 
   final AppDialogSize size;
+
+  /// Optional floating-dialog width cap for content with several actions.
+  /// The viewport, compact and fullscreen rules still take precedence.
+  final double? maxWidth;
+
   final String? subtitle;
 
   /// null = בלי הגבלה. שם ספר ארוך בשורת המשנה מוגבל לשורה אחת.
@@ -261,7 +268,7 @@ class AppDialogFrame extends StatelessWidget {
           constraints: BoxConstraints(
             maxWidth: compact || fullscreen
                 ? double.infinity
-                : size.width ?? double.infinity,
+                : maxWidth ?? size.width ?? double.infinity,
             maxHeight: maxHeight,
           ),
           // SizedBox ו-SafeArea תמיד, כדי שמעבר מעל 600 (סיבוב טלפון, גרירת

@@ -198,6 +198,50 @@ class _LocalReader extends _Reader implements ExternalLocalPageReader {
   Future<bool> isLocallyAvailable(ExternalReaderRequest request) => probe(request);
 }
 
+class _RecoveryReader extends _Reader implements ExternalDetachableStorageReader {
+  bool released = true;
+  int resumes = 0;
+
+  @override
+  Future<ExternalStorageState> storageState() async => (
+    status: released ? ExternalStorageStatus.released : ExternalStorageStatus.ready,
+    label: null,
+  );
+
+  @override
+  Future<ExternalStorageState> resumeStorage() async {
+    resumes++;
+    released = false;
+    return storageState();
+  }
+
+  @override
+  Future<ExternalStorageState> releaseStorage() async {
+    released = true;
+    return storageState();
+  }
+
+  @override
+  Future<ExternalStorageState> selectStorage(
+    String absolutePath, {required bool isDriveRoot},
+  ) => resumeStorage();
+
+  @override
+  Future<ExternalStorageState> clearStorage() =>
+      throw StateError('Not needed for recovery test');
+
+  @override
+  Future<bool> isLocallyAvailable(ExternalReaderRequest request) async => !released;
+
+  @override
+  Future<ExternalPageDocument> open(ExternalReaderRequest request) async {
+    if (released) {
+      throw ExternalReaderOpenFailure(ExternalReaderOpenFailureReason.storageReleased);
+    }
+    return super.open(request);
+  }
+}
+
 class _PendingReader implements ExternalPageReader {
   final opened = Completer<ExternalPageDocument>();
 
@@ -580,6 +624,8 @@ void main() {
     await second.pageCount();
     await unrelated.pageCount();
     final gate = Completer<void>();
+    final admissions = <ExternalReaderAdmission>[];
+    registry.addListener(() => admissions.add(registry.admission('local', 'otzar')));
     reader.documents.first.pendingClose = gate;
     final release = registry.releaseSessions(readerId: 'local', provider: 'otzar');
     expect(registry.releaseSessions(readerId: 'local', provider: 'otzar'), same(release));
@@ -587,11 +633,17 @@ void main() {
     expect(second.isClosed, isTrue);
     expect(idle.isClosed, isTrue);
     expect(registry.createSession('local', request(404)), isNull);
+    expect(registry.admission('local', 'otzar'), ExternalReaderAdmission.draining);
+    expect(registry.admission('other', 'otzar'), ExternalReaderAdmission.available);
     expect(unrelated.isClosed, isFalse);
     expect(other.documents.single.closes, 0);
     await expectLater(first.pageCount(), throwsStateError);
     gate.complete();
     await release;
+    expect(admissions, [
+      ExternalReaderAdmission.draining,
+      ExternalReaderAdmission.available,
+    ]);
     expect(reader.documents.map((document) => document.closes), [1, 1]);
     expect(reader.requests, hasLength(2));
     final resumed = registry.createSession('local', request(404))!;
@@ -600,6 +652,39 @@ void main() {
     await unrelated.close();
     registry.dispose();
   });
+
+  for (final fails in [false, true]) {
+    test('retirement publishes final admission (fails: $fails)', () async {
+      final reader = _Reader();
+      final registry = ExternalPageReaderRegistry()
+        ..register(readerId: 'local', provider: 'otzar', reader: reader);
+      addTearDown(registry.dispose);
+      final states = <ExternalReaderAdmission>[];
+      registry.addListener(() => states.add(registry.admission('local', 'otzar')));
+      final gate = Completer<void>();
+      final retirement = registry.retireReader(
+        readerId: 'local', provider: 'otzar', reader: reader,
+        shutdown: () => gate.future,
+      );
+      expect(registry.createSession('local', request(101)), isNull);
+      expect(states, [ExternalReaderAdmission.draining]);
+      if (fails) {
+        final rejected = expectLater(retirement, throwsStateError);
+        gate.completeError(StateError('Native shutdown failed'));
+        await rejected;
+        expect(states.last, ExternalReaderAdmission.closeFailed);
+        expect(() => registry.register(
+          readerId: 'local', provider: 'otzar', reader: reader,
+        ), throwsStateError);
+      } else {
+        gate.complete();
+        await retirement;
+        expect(states.last, ExternalReaderAdmission.unavailable);
+        registry.register(readerId: 'local', provider: 'otzar', reader: reader);
+        expect(states.last, ExternalReaderAdmission.available);
+      }
+    });
+  }
 
   test('release during open closes the acquired document without reading metadata', () async {
     final reader = _PendingReader();
@@ -631,6 +716,7 @@ void main() {
     expect(document.closes, 0);
     await expectLater(session.close(), throwsStateError);
     expect(document.closes, 1);
+    expect(registry.admission('local', 'otzar'), ExternalReaderAdmission.closeFailed);
     expect(registry.createSession('local', request(202)), isNull);
     await expectLater(
       registry.releaseSessions(readerId: 'local', provider: 'otzar'),
@@ -704,7 +790,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(RawImage), findsOneWidget);
     expect(tab.pageNumber, 3);
-    await registry.releaseSessions(readerId: 'local', provider: 'otzar');
+    final closeGate = Completer<void>();
+    reader.documents.single.pendingClose = closeGate;
+    final release = registry.releaseSessions(readerId: 'local', provider: 'otzar');
+    await tester.pumpAndSettle();
+    expect(find.text('ממתין לסיום שחרור משאבי הספר'), findsOneWidget);
+    expect(tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'נסה לפתוח שוב'),
+    ).onPressed, isNull);
+    expect(reader.requests, hasLength(1));
+    expect(find.byType(RawImage), findsNothing);
+    closeGate.complete();
+    await release;
     await tester.pumpAndSettle();
     expect(reader.documents.single.closes, 1);
     expect(find.byType(RawImage), findsNothing);
@@ -748,18 +845,28 @@ void main() {
       expect(reader.requests, hasLength(1));
       expect(find.text('נסה לפתוח שוב'), findsNothing);
       expect(tab.wasRead, isFalse);
+      // A registry notification from an unrelated reader must not end loading
+      // while this failed open still owns a native document.
+      registry.register(readerId: 'other', provider: 'otzar', reader: _Reader());
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('נסה לפתוח שוב'), findsNothing);
+      expect(reader.requests, hasLength(1));
       gate.complete();
       await tester.pumpAndSettle();
       expect(find.text(closeFails
           ? 'לא ניתן לשחרר את משאבי הספר בבטחה'
           : 'מבנה הספר אינו תקין או אינו נתמך'), findsOneWidget);
-      await tester.tap(find.text('נסה לפתוח שוב'));
-      await tester.pumpAndSettle();
+      final retry = find.widgetWithText(TextButton, 'נסה לפתוח שוב');
       if (closeFails) {
+        expect(tester.widget<TextButton>(retry).onPressed, isNull);
         expect(reader.requests, hasLength(1));
         expect(find.byType(RawImage), findsNothing);
         expect(tab.wasRead, isFalse);
       } else {
+        expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+        await tester.tap(retry);
+        await tester.pumpAndSettle();
         expect(reader.requests, hasLength(2));
         expect(find.byType(RawImage), findsOneWidget);
         expect(tab.wasRead, isTrue);
@@ -2067,16 +2174,108 @@ void main() {
     expect(reader.documents.single.closes, 1);
   });
 
-  testWidgets('restored tab without a registered reader fails closed', (tester) async {
-    final tab = ExternalReaderTab(readerId: 'missing', request: request(101));
+  for (final (error, message) in <(Object, String)>[
+    (
+      ExternalReaderOpenFailure(ExternalReaderOpenFailureReason.accessDenied),
+      'אין הרשאה לקרוא את הספר במיקום שנבחר.',
+    ),
+    (
+      ExternalReaderOpenFailure(ExternalReaderOpenFailureReason.bookUnavailable),
+      'הספר לא נמצא או אינו נגיש בכונן שנבחר.',
+    ),
+    (
+      StateError('private-source-path'),
+      'לא ניתן לפתוח את הספר',
+    ),
+  ]) {
+    testWidgets('open failure shows safe message: $message', (tester) async {
+      final reader = _PendingReader();
+      final registry = ExternalPageReaderRegistry()
+        ..register(readerId: 'local', provider: 'otzar', reader: reader);
+      addTearDown(registry.dispose);
+      final tab = ExternalReaderTab(
+        readerId: 'local', request: request(101), pageNumber: 3,
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: ExternalReaderScreen(tab: tab, registry: registry),
+      ));
+      reader.opened.completeError(error);
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+      expect(find.textContaining('private-source-path'), findsNothing);
+      expect(find.byType(RawImage), findsNothing);
+      expect(tab.pageNumber, 3);
+      expect(tab.wasRead, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('storage recovery preserves tab and requires explicit retry', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final reader = _RecoveryReader();
+    final unrelated = _RecoveryReader();
+    final registry = ExternalPageReaderRegistry()
+      ..register(readerId: 'local', provider: 'otzar', reader: reader)
+      ..register(readerId: 'local', provider: 'hebrewbooks', reader: unrelated);
+    addTearDown(registry.dispose);
+    final tab = ExternalReaderTab(
+      readerId: 'local', request: request(101), pageNumber: 3,
+    );
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: ExternalReaderScreen(
-        tab: tab,
-        registry: ExternalPageReaderRegistry(),
-      )),
+      home: ExternalReaderScreen(tab: tab, registry: registry),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('הכונן שוחרר. יש לחבר אותו מחדש בהגדרות.'), findsOneWidget);
+    await tester.tap(find.text('הגדרות כונן'));
+    await tester.pumpAndSettle();
+    expect(find.text('אחסון ספרים מקומי (otzar)'), findsOneWidget);
+    expect(find.text('אחסון ספרים מקומי (hebrewbooks)'), findsNothing);
+    await tester.tap(find.text('חבר כונן שמור'));
+    await tester.pumpAndSettle();
+    expect(reader.resumes, 1);
+    expect(unrelated.resumes, 0);
+    expect(reader.requests, isEmpty);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    expect(reader.requests, isEmpty);
+    await tester.tap(find.text('נסה לפתוח שוב'));
+    await tester.pumpAndSettle();
+    expect(reader.requests, hasLength(1));
+    expect(tab.pageNumber, 3);
+    expect(find.byType(RawImage), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('restored tab waits for registration and explicit retry', (tester) async {
+    final tab = ExternalReaderTab(readerId: 'missing', request: request(101));
+    final registry = ExternalPageReaderRegistry();
+    addTearDown(registry.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: ExternalReaderScreen(tab: tab, registry: registry)),
     ));
     await tester.pumpAndSettle();
     expect(find.text('קורא הספר אינו זמין'), findsOneWidget);
     expect(find.byType(RawImage), findsNothing);
+    final retry = find.widgetWithText(TextButton, 'נסה לפתוח שוב');
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    final reader = _Reader();
+    registry.register(readerId: 'missing', provider: 'otzar', reader: reader);
+    await tester.pumpAndSettle();
+    expect(reader.requests, isEmpty);
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(reader.requests, hasLength(1));
+    expect(find.byType(RawImage), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reader.documents.single.closes, 1);
   });
 }
