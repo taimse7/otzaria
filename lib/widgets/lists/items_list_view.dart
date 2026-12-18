@@ -258,8 +258,7 @@ class _ItemsListViewState extends State<ItemsListView> {
                 ],
               ),
             ),
-            if (widget.itemActionBuilder?.call(item) case final action?)
-              action,
+            ?widget.itemActionBuilder?.call(item),
             AppIconButton(
               icon: const Icon(FluentIcons.delete_24_regular),
               tooltip: context.settingsText('מחק'),
