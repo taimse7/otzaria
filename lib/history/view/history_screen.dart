@@ -18,7 +18,7 @@ import 'package:otzaria/history/bloc/history_state.dart';
 import 'package:otzaria/library/bloc/library_bloc.dart';
 import 'package:otzaria/library/models/library.dart';
 import 'package:otzaria/models/books.dart';
-import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/history/utils/history_open_event.dart';
 import 'package:otzaria/bookmarks/utils/bookmark_location.dart';
 import 'package:otzaria/bookmarks/utils/bookmark_search_aliases.dart';
 import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
@@ -173,18 +173,11 @@ class _HistoryViewState extends State<HistoryView> {
     Bookmark bookmark, {
     String? targetTitle,
   }) {
-    final tab = tabFromBookmark(
-      bookmark,
-      screenWidth: readingLayoutWidthOf(context),
-    );
-
     context.read<TabsBloc>().add(
-      OpenOrFocusTab(
-        tab,
+      historyOpenEvent(
+        bookmark,
+        screenWidth: readingLayoutWidthOf(context),
         targetTitle: targetTitle,
-        matchHistorySlot:
-            !bookmark.isSearch &&
-            bookmark.targetKind == BookmarkTargetKind.book,
       ),
     );
     context.read<NavigationBloc>().add(const NavigateToScreen(Screen.reading));

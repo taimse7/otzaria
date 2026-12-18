@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:material_ui/material_ui.dart' as mui;
 import 'package:otzaria/bookmarks/models/bookmark.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/data/data_providers/sqlite_data_provider.dart';
 import 'package:otzaria/history/bloc/history_bloc.dart';
 import 'package:otzaria/history/bloc/history_event.dart';
@@ -253,6 +256,53 @@ void main() {
     expect(navigation.events, hasLength(1));
     expect(history.events, isEmpty);
     expect(saved.toJson(), original.toJson());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('external history row opens saved page by reader identity', (
+    tester,
+  ) async {
+    final source = ExternalReaderTab(
+      readerId: 'test.reader',
+      request: ExternalReaderRequest(
+        provider: 'otzar',
+        catalogId: '101',
+        bookUid: 'ext:oh:101',
+        title: 'ספר חיצוני',
+      ),
+      pageNumber: 23,
+      zoom: 2,
+      continuousHorizontalFraction: .23,
+    )..historySlot = 'saved-slot';
+    final saved = externalBookmarkFromTab(source);
+    source.dispose();
+    var lookups = 0;
+    final resolver = HistoryLocationResolver(
+      lookup: (_, _) async {
+        lookups++;
+        return _location;
+      },
+      catalogGeneration: () => 0,
+    );
+    final (history, tabs, navigation) = await _mount(
+      tester,
+      history: [saved],
+      resolver: resolver,
+    );
+    await tester.tap(find.text('ספר חיצוני'));
+    await tester.pump();
+    final event = tabs.events.single as OpenOrFocusTab;
+    final tab = event.tab as ExternalReaderTab;
+    expect(event.matchHistorySlot, isFalse);
+    expect(event.navigateToPositionIfReused, isTrue);
+    expect(tab.readingBookKey, saved.readingBookKey);
+    expect(tab.pageNumber, 23);
+    expect(tab.zoom, 2);
+    expect(tab.continuousHorizontalFraction, .23);
+    expect(tab.historySlot, 'saved-slot');
+    expect(lookups, 0);
+    expect(history.events, isEmpty);
+    expect(navigation.events.single, isA<NavigateToScreen>());
     expect(tester.takeException(), isNull);
   });
 

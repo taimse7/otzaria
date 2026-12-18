@@ -2,7 +2,7 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:otzaria/bookmarks/models/bookmark.dart';
-import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/history/utils/history_open_event.dart';
 import 'package:otzaria/history/bloc/history_bloc.dart';
 import 'package:otzaria/history/bloc/history_state.dart';
 import 'package:otzaria/history/view/history_screen.dart';
@@ -11,7 +11,6 @@ import 'package:otzaria/navigation/bloc/navigation_bloc.dart';
 import 'package:otzaria/navigation/bloc/navigation_event.dart';
 import 'package:otzaria/navigation/bloc/navigation_state.dart';
 import 'package:otzaria/tabs/bloc/tabs_bloc.dart';
-import 'package:otzaria/tabs/bloc/tabs_event.dart';
 import 'package:otzaria/theme/theme_exports.dart';
 import 'package:otzaria/utils/ui/book_format_icon.dart';
 import 'package:otzaria/utils/ui/reading_left_pane_policy.dart';
@@ -47,15 +46,11 @@ class RecentBooksEmptyState extends StatelessWidget {
   final VoidCallback? onFindRefRequested;
 
   void _openBook(BuildContext context, Bookmark bookmark) {
-    final tab = tabFromBookmark(
-      bookmark,
-      screenWidth: readingLayoutWidthOf(context),
-    );
     context.read<TabsBloc>().add(
-      OpenOrFocusTab(
-        tab,
+      historyOpenEvent(
+        bookmark,
+        screenWidth: readingLayoutWidthOf(context),
         targetTitle: bookmark.ref,
-        matchHistorySlot: bookmark.targetKind == BookmarkTargetKind.book,
       ),
     );
     context.read<NavigationBloc>().add(const NavigateToScreen(Screen.reading));

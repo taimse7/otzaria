@@ -91,6 +91,9 @@ jobs:
           lib/bookmarks/utils/bookmark_from_tab.dart
           lib/history/bloc/history_bloc.dart
           lib/history/view/history_screen.dart
+          lib/history/utils/history_open_event.dart
+          test/history/view/history_location_display_test.dart
+          test/tabs/recent_books_empty_state_test.dart
           lib/tabs/view/recent_books_empty_state.dart
           lib/tabs/bloc/tabs_bloc.dart
           lib/tabs/models/tab.dart
@@ -131,6 +134,8 @@ jobs:
           test/bookmarks/bookmark_screen_group_only_test.dart
           test/bookmarks/bookmark_screen_target_kind_test.dart
           test/tabs/reading_screen_regression_test.dart
+          test/history/view/history_location_display_test.dart
+          test/tabs/recent_books_empty_state_test.dart
           test/pdf_book/pdf_page_number_display_test.dart
           test/pdf_book/pdf_spread_layout_test.dart
           test/pdf_book/book_view_layout_strategy_test.dart

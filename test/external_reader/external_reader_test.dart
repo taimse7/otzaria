@@ -19,6 +19,7 @@ import 'package:otzaria/models/books.dart';
 import 'package:otzaria/bookmarks/models/bookmark.dart';
 import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
 import 'package:otzaria/tabs/view/recent_books_empty_state.dart';
+import 'package:otzaria/history/utils/history_open_event.dart';
 import 'package:otzaria/navigation/view/tab_visuals.dart';
 import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/tabs/models/tab.dart';
@@ -303,6 +304,130 @@ void main() {
       if (!split) other.dispose();
     });
   }
+
+  for (final split in [false, true]) {
+    test('external history reuses the correct reader (split=$split)', () async {
+      final bloc = TabsBloc(
+        repository: _MemoryTabsRepository(),
+        disposeDelay: Duration.zero,
+      );
+      addTearDown(() async {
+        await bloc.close();
+        await Future<void>.delayed(Duration.zero);
+      });
+      final live = ExternalReaderTab(
+        readerId: 'test.reader',
+        request: request(101),
+        pageNumber: 3,
+        zoom: 1.75,
+        fitWidth: true,
+        scrollAnchor: (page: 3, fraction: 0.5),
+      )..historySlot = 'live-slot';
+      final differentReader = ExternalReaderTab(
+        readerId: 'other.reader',
+        request: request(101),
+      );
+      final differentProvider = ExternalReaderTab(
+        readerId: 'test.reader',
+        request: ExternalReaderRequest(
+          provider: 'hebrewbooks',
+          catalogId: '101',
+          bookUid: 'ext:hb:101',
+          title: 'Book 101',
+        ),
+      );
+      final top = split
+          ? CombinedTab(rightTab: differentProvider, leftTab: live)
+          : live;
+      final all = [
+        differentReader,
+        if (!split) differentProvider,
+        top,
+      ];
+      final ready = bloc.stream.firstWhere(
+        (state) => state.tabs.length == all.length,
+      );
+      bloc.add(ReplaceAllTabs(all, 0));
+      await ready;
+
+      final savedTab = ExternalReaderTab(
+        readerId: 'test.reader',
+        request: request(101),
+        pageNumber: 8,
+        zoom: 2.5,
+        layoutMode: ExternalReaderLayoutMode.bookNoCover,
+        scrollAnchor: (page: 8, fraction: 0.4),
+      )..historySlot = 'saved-slot';
+      final saved = externalBookmarkFromTab(savedTab);
+      savedTab.dispose();
+      final focused = bloc.stream.firstWhere(
+        (state) => state.currentTabIndex == all.length - 1,
+      );
+      bloc.add(historyOpenEvent(saved, targetTitle: saved.ref));
+      await focused;
+
+      expect(bloc.state.tabs, all);
+      if (split) expect(bloc.state.activePane, same(live));
+      expect(live.pageNumber, 8);
+      expect(live.canGoBack, isTrue);
+      expect(live.takePreviousPage(10), 3);
+      expect(live.scrollAnchor, isNull);
+      expect(live.zoom, 1.75);
+      expect(live.fitWidth, isTrue);
+      expect(live.layoutMode, ExternalReaderLayoutMode.continuous);
+      expect(live.historySlot, 'live-slot');
+      expect(differentReader.pageNumber, 1);
+      expect(differentProvider.pageNumber, 1);
+
+      // An older history entry belonging to the very same slot must also
+      // navigate the already focused reader, without stealing its zoom.
+      final sameSlot = ExternalReaderTab(
+        readerId: 'test.reader',
+        request: request(101),
+        pageNumber: 5,
+      )..historySlot = live.historySlot;
+      final older = externalBookmarkFromTab(sameSlot);
+      sameSlot.dispose();
+      bloc.add(historyOpenEvent(older, targetTitle: older.ref));
+      await pumpEventQueue();
+      expect(bloc.state.tabs, all);
+      expect(live.pageNumber, 5);
+      expect(live.zoom, 1.75);
+    });
+  }
+
+  test('external history opens saved state when no matching reader is open', () async {
+    final bloc = TabsBloc(
+      repository: _MemoryTabsRepository(),
+      disposeDelay: Duration.zero,
+    );
+    addTearDown(() async {
+      await bloc.close();
+      await Future<void>.delayed(Duration.zero);
+    });
+    final savedTab = ExternalReaderTab(
+      readerId: 'test.reader',
+      request: request(101),
+      pageNumber: 8,
+      zoom: 2.5,
+      layoutMode: ExternalReaderLayoutMode.bookNoCover,
+      scrollAnchor: (page: 8, fraction: 0.4),
+      continuousHorizontalFraction: 0.23,
+    )..historySlot = 'saved-slot';
+    final saved = Bookmark.fromJson(externalBookmarkFromTab(savedTab).toJson());
+    savedTab.dispose();
+    final opened = bloc.stream.firstWhere((state) => state.tabs.length == 1);
+    bloc.add(historyOpenEvent(saved, targetTitle: saved.ref));
+    await opened;
+    final tab = bloc.state.tabs.single as ExternalReaderTab;
+    expect(tab.readingBookKey, saved.readingBookKey);
+    expect(tab.pageNumber, 8);
+    expect(tab.zoom, 2.5);
+    expect(tab.layoutMode, ExternalReaderLayoutMode.bookNoCover);
+    expect(tab.scrollAnchor, (page: 8, fraction: 0.4));
+    expect(tab.continuousHorizontalFraction, 0.23);
+    expect(tab.historySlot, 'saved-slot');
+  });
 
   testWidgets('explicit external navigation updates the live viewport without reopening', (tester) async {
     final reader = _Reader(count: 12);

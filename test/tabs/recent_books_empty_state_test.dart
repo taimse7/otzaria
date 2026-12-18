@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/bookmarks/models/bookmark.dart';
+import 'package:otzaria/bookmarks/utils/bookmark_from_tab.dart';
+import 'package:otzaria/external_reader/external_page_reader.dart';
+import 'package:otzaria/tabs/models/external_reader_tab.dart';
 import 'package:otzaria/history/bloc/history_bloc.dart';
 import 'package:otzaria/history/bloc/history_event.dart';
 import 'package:otzaria/history/bloc/history_state.dart';
@@ -134,6 +137,60 @@ void main() {
     expect(event.matchHistorySlot, isTrue);
     expect((event.tab as PdfBookTab).pageNumber, 23);
     expect(navigation.sent.single, isA<NavigateToScreen>());
+  });
+
+  testWidgets('recent external book uses identity and restores saved page', (
+    tester,
+  ) async {
+    final history = _HistoryBloc();
+    final tabs = _RecordingTabsBloc();
+    final navigation = _RecordingNavigationBloc();
+    addTearDown(history.close);
+    addTearDown(tabs.close);
+    addTearDown(navigation.close);
+    final source = ExternalReaderTab(
+      readerId: 'test.reader',
+      request: ExternalReaderRequest(
+        provider: 'otzar',
+        catalogId: '101',
+        bookUid: 'ext:oh:101',
+        title: 'ספר חיצוני',
+      ),
+      pageNumber: 23,
+      zoom: 2,
+      continuousHorizontalFraction: .23,
+    )..historySlot = 'saved-slot';
+    final saved = externalBookmarkFromTab(source);
+    source.dispose();
+    whenListen(
+      history,
+      const Stream<HistoryState>.empty(),
+      initialState: HistoryLoaded([saved]),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MultiBlocProvider(
+          providers: [
+            BlocProvider<HistoryBloc>.value(value: history),
+            BlocProvider<TabsBloc>.value(value: tabs),
+            BlocProvider<NavigationBloc>.value(value: navigation),
+          ],
+          child: const RecentBooksEmptyState(),
+        ),
+      ),
+    );
+    await tester.tap(find.text('ספר חיצוני'));
+    final event = tabs.sent.single as OpenOrFocusTab;
+    final tab = event.tab as ExternalReaderTab;
+    addTearDown(tab.dispose);
+    expect(event.matchHistorySlot, isFalse);
+    expect(event.navigateToPositionIfReused, isTrue);
+    expect(tab.readingBookKey, saved.readingBookKey);
+    expect(tab.pageNumber, 23);
+    expect(tab.zoom, 2);
+    expect(tab.continuousHorizontalFraction, .23);
+    expect(navigation.sent.single, isA<NavigateToScreen>());
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('אין הצעות כאשר ההיסטוריה ריקה', (tester) async {
